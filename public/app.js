@@ -904,7 +904,12 @@ function renderDrafts() {
           ${d.images.length && d._recog !== 'doing' ? `<button class="btn ghost sm" onclick="rerunOcr('${d._id}')">🤖 AI识别</button>` : ''}
           <button class="btn grey sm" onclick="delDraft('${d._id}')">删除</button>
         </span></div>
-      ${d.images.length ? `<img src="${d.images[0]}" class="zoomable" title="点击放大核验" style="max-width:200px;border-radius:8px;border:1px solid var(--line);margin-bottom:8px;display:block" onclick="openLightbox((S.drafts.find(x=>x._id==='${d._id}')||{}).images,0)">` : ''}
+      ${(d.images || []).length ? `<div class="img-strip">
+        ${d.images.map((im, i) => `<div class="img-cell"><img src="${im}" title="点击放大 / 旋转" onclick="openLightbox((S.drafts.find(x=>x._id==='${d._id}')||{}).images,${i},{onReplace:(k,u)=>{const dd=S.drafts.find(x=>x._id==='${d._id}');if(dd){dd.images[k]=u;renderDrafts();}}})">
+          <button class="ic rot" title="顺时针旋转 90°" onclick="event.stopPropagation();draftImgRotate('${d._id}',${i})">↻</button>
+          <button class="ic del" title="删除这张" onclick="event.stopPropagation();draftImgDel('${d._id}',${i})">×</button></div>`).join('')}
+        ${d.images.length < 4 ? `<button class="img-add" title="再补一张图" onclick="attachImg('${d._id}')">＋<span>加图</span></button>` : ''}
+      </div>` : ''}
       <textarea placeholder="题目内容（识别错了直接点这里改）" oninput="draftField('${d._id}','content',this.value);draftConfirm('${d._id}')">${esc(d.content)}</textarea>
       <div class="row">
         <select onchange="draftField('${d._id}','subject',this.value);draftField('${d._id}','knowledgePoint','');renderDrafts()">${SUBJECTS.map(s => `<option ${s === d.subject ? 'selected' : ''}>${s}</option>`).join('')}</select>
@@ -925,15 +930,81 @@ function renderDrafts() {
 window.draftField = (id, k, v) => { const d = S.drafts.find(x => x._id === id); if (d) d[k] = v; };
 window.draftConfirm = id => { const d = S.drafts.find(x => x._id === id); if (d && d._recog !== 'none') { d._recog = 'ok'; const el = document.querySelector(`[data-did="${id}"] .recog-status`); if (el) { el.className = 'recog-status recog-ok'; el.textContent = '✅ 已确认'; } } };
 window.delDraft = id => { S.drafts = S.drafts.filter(d => d._id !== id); renderDrafts(); };
+// --- 图片工具：读取压缩与旋转（统一入口，避免各处重复 canvas 逻辑）---
+function readImgFile(file, maxEdge = 1500, quality = 0.85) {
+  return new Promise((resolve, reject) => {
+    const r = new FileReader();
+    r.onerror = () => reject(new Error('读取图片失败'));
+    r.onload = () => {
+      const img = new Image();
+      img.onerror = () => reject(new Error('图片格式无法解析，请换一张或先转成 JPG'));
+      img.onload = () => {
+        const sc = Math.min(1, maxEdge / Math.max(img.width, img.height));
+        const cv = document.createElement('canvas');
+        cv.width = Math.max(1, Math.round(img.width * sc));
+        cv.height = Math.max(1, Math.round(img.height * sc));
+        const g = cv.getContext('2d');
+        g.fillStyle = '#fff'; g.fillRect(0, 0, cv.width, cv.height); // 透明 PNG 转 JPEG 会发黑，先铺白底
+        g.drawImage(img, 0, 0, cv.width, cv.height);
+        resolve(cv.toDataURL('image/jpeg', quality));
+      };
+      img.src = r.result;
+    };
+    r.readAsDataURL(file);
+  });
+}
+window.rotateImg = (src, deg = 90) => new Promise((resolve, reject) => {
+  const img = new Image();
+  img.onerror = () => reject(new Error('图片加载失败，无法旋转'));
+  img.onload = () => {
+    const rad = deg * Math.PI / 180;
+    const swap = Math.abs(deg % 180) === 90;
+    const w = swap ? img.height : img.width;
+    const h = swap ? img.width : img.height;
+    const cv = document.createElement('canvas');
+    cv.width = w; cv.height = h;
+    const g = cv.getContext('2d');
+    g.fillStyle = '#fff'; g.fillRect(0, 0, w, h);
+    g.translate(w / 2, h / 2); g.rotate(rad);
+    g.drawImage(img, -img.width / 2, -img.height / 2);
+    const sc = Math.min(1, 1600 / Math.max(w, h)); // 旋转后大图再压一次，避免体积翻倍
+    if (sc < 1) {
+      const cv2 = document.createElement('canvas');
+      cv2.width = Math.round(w * sc); cv2.height = Math.round(h * sc);
+      cv2.getContext('2d').drawImage(cv, 0, 0, cv2.width, cv2.height);
+      return resolve(cv2.toDataURL('image/jpeg', 0.85));
+    }
+    resolve(cv.toDataURL('image/jpeg', 0.85));
+  };
+  img.src = src;
+});
 window.attachImg = id => {
   const inp = document.createElement('input'); inp.type = 'file'; inp.accept = 'image/*';
-  inp.onchange = () => {
-    const f = inp.files[0]; if (!f) return;
-    const r = new FileReader();
-    r.onload = () => { const d = S.drafts.find(x => x._id === id); if (d) { d.images.push(r.result); toast('补图成功', 'ok'); } };
-    r.readAsDataURL(f);
+  inp.multiple = true;
+  inp.onchange = async () => {
+    const files = Array.from(inp.files || []); if (!files.length) return;
+    const d = S.drafts.find(x => x._id === id); if (!d) return;
+    try {
+      for (const f of files) {
+        if ((d.images || []).length >= 4) { toast('单题最多 4 张图', 'err'); break; }
+        const url = await readImgFile(f);
+        d.images.push(url);
+      }
+      d.hasFigure = true;
+      renderDrafts(); // 关键：补图后必须重渲染，否则界面仍是旧内容
+      toast('已补 ' + files.length + ' 张图，点缩略图可放大或旋转', 'ok');
+    } catch (e) { toast(e.message || '补图失败', 'err'); }
   };
   inp.click();
+};
+window.draftImgRotate = async (id, i) => {
+  const d = S.drafts.find(x => x._id === id); if (!d || !d.images[i]) return;
+  try { d.images[i] = await rotateImg(d.images[i], 90); renderDrafts(); toast('已旋转，保存后生效', 'ok'); }
+  catch (e) { toast(e.message, 'err'); }
+};
+window.draftImgDel = (id, i) => {
+  const d = S.drafts.find(x => x._id === id); if (!d) return;
+  d.images.splice(i, 1); renderDrafts();
 };
 async function saveDrafts() {
   if (!S.drafts.length) return toast('没有待保存的题目', 'err');
@@ -1860,6 +1931,7 @@ window.trashEmpty = async () => {
 };
 window.editQuestion = id => {
   const q = findQ(id); if (!q) return;
+  S.editImgs = (q.images || []).slice(0, 4);
   openModal(`
     <button class="modal-close" onclick="closeModal()">×</button>
     <h2>✏️ 编辑错题</h2>
@@ -1878,10 +1950,46 @@ window.editQuestion = id => {
     </div>
     <div class="row"><label style="font-size:12.5px"><input id="eq-fig" type="checkbox" ${q.hasFigure ? 'checked' : ''}> 含图</label>
       <input id="eq-figdesc" type="text" placeholder="图形描述" value="${esc(q.figureDesc)}" style="flex:1;min-width:240px"></div>
+    <div style="margin-top:8px">
+      <div style="font-size:12.5px;color:var(--ink-2);margin-bottom:6px">📎 题图 —— 按顺序显示在题干下方（可放大、旋转、删除、追加）</div>
+      <div class="img-strip" id="eq-img-strip"></div>
+    </div>
     ${S.user.role === 'admin' ? `<div class="row" style="align-items:center;gap:8px"><b style="font-size:12.5px">👧👦 归属学生：</b>
       <select id="eq-owner">${(S.users || []).map(u => `<option value="${u.id}" ${u.id === q.userId ? 'selected' : ''}>${esc(nick(u.name))}${u.role === 'admin' ? '（家长）' : ''}</option>`).join('')}</select>
       <span style="font-size:12px;color:var(--ink-2)">改派后题目进入所选学生的错题簿</span></div>` : ''}
     <div style="text-align:right;margin-top:10px"><button class="btn" onclick="saveEdit('${q.id}')">保存</button></div></div>`);
+  renderEditImgs();
+};
+// 编辑弹窗内的题图管理：先在 S.editImgs 里改，点保存才写库
+function renderEditImgs() {
+  const el = $('#eq-img-strip'); if (!el) return;
+  const imgs = S.editImgs || [];
+  el.innerHTML = imgs.map((im, i) => `<div class="img-cell"><img src="${im}" title="点击放大 / 旋转" onclick="openLightbox(S.editImgs,${i},{onReplace:(k,u)=>{S.editImgs[k]=u;renderEditImgs();}})">
+      <button class="ic rot" title="顺时针旋转 90°（点保存后生效）" onclick="event.stopPropagation();editImgRotate(${i})">↻</button>
+      <button class="ic del" title="删除这张" onclick="event.stopPropagation();editImgDel(${i})">×</button></div>`).join('') +
+    (imgs.length < 4 ? `<button class="img-add" title="补一张图" onclick="editAddImg()">＋<span>补图</span></button>` : '');
+}
+window.editImgRotate = async i => {
+  if (!S.editImgs || !S.editImgs[i]) return;
+  try { S.editImgs[i] = await rotateImg(S.editImgs[i], 90); renderEditImgs(); }
+  catch (e) { toast(e.message, 'err'); }
+};
+window.editImgDel = i => { if (!S.editImgs) return; S.editImgs.splice(i, 1); renderEditImgs(); };
+window.editAddImg = () => {
+  const inp = document.createElement('input'); inp.type = 'file'; inp.accept = 'image/*'; inp.multiple = true;
+  inp.onchange = async () => {
+    const files = Array.from(inp.files || []); if (!files.length) return;
+    try {
+      for (const f of files) {
+        if ((S.editImgs || []).length >= 4) { toast('单题最多 4 张图', 'err'); break; }
+        S.editImgs.push(await readImgFile(f));
+      }
+      const cb = $('#eq-fig'); if (cb) cb.checked = true; // 补了图自然就是含图题
+      renderEditImgs();
+      toast('已加入，点「保存」后生效', 'ok');
+    } catch (e) { toast(e.message || '补图失败', 'err'); }
+  };
+  inp.click();
 };
 window.saveEdit = async id => {
   const cause = $('#eq-cause').value, c = ERROR_CAUSES.find(x => x.v === cause);
@@ -1889,7 +1997,8 @@ window.saveEdit = async id => {
     content: $('#eq-content').value, answer: $('#eq-answer').value, subject: $('#eq-subject').value,
     qtype: $('#eq-qtype').value, knowledgePoint: $('#eq-kp').value, errorCause: cause,
     isFalse: c ? c.falseErr : false, difficulty: +$('#eq-diff').value, exam: $('#eq-exam').value,
-    hasFigure: $('#eq-fig').checked, figureDesc: $('#eq-figdesc').value
+    hasFigure: $('#eq-fig').checked, figureDesc: $('#eq-figdesc').value,
+    images: (S.editImgs || []).slice(0, 4)
   };
   const ownerSel = $('#eq-owner');
   if (ownerSel) body.userId = ownerSel.value; // 家长改派归属学生
@@ -2303,6 +2412,9 @@ function lbEnsure() {
         <button class="lb-btn" id="lb-zoom-out" title="缩小">➖</button>
         <button class="lb-btn" id="lb-zoom-reset" title="还原">1:1</button>
         <button class="lb-btn" id="lb-zoom-in" title="放大">➕</button>
+        <button class="lb-btn" id="lb-rot-l" title="逆时针旋转 90°">↺</button>
+        <button class="lb-btn" id="lb-rot-r" title="顺时针旋转 90°">↻</button>
+        <button class="lb-btn" id="lb-rot-save" title="把当前角度写回原图">💾 保存角度</button>
         <button class="lb-btn danger" id="lb-replace" title="替换这张">🔁 替换</button>
         <button class="lb-btn danger" id="lb-del" title="删除重传">🗑️ 删除重传</button>
         <button class="lb-btn" id="lb-close" title="关闭 (ESC)">✕</button>
@@ -2319,7 +2431,10 @@ function lbEnsure() {
   $('#lb-next').onclick = e => { e.stopPropagation(); lbNav(1); };
   $('#lb-zoom-in').onclick = e => { e.stopPropagation(); lbZoom(0.3); };
   $('#lb-zoom-out').onclick = e => { e.stopPropagation(); lbZoom(-0.3); };
-  $('#lb-zoom-reset').onclick = e => { e.stopPropagation(); if (LB) { LB.scale = 1; LB.tx = 0; LB.ty = 0; lbApply(); } };
+  $('#lb-zoom-reset').onclick = e => { e.stopPropagation(); if (LB) { LB.scale = 1; LB.tx = 0; LB.ty = 0; LB.rot = 0; lbApply(); } };
+  $('#lb-rot-l').onclick = e => { e.stopPropagation(); lbRotate(-90); };
+  $('#lb-rot-r').onclick = e => { e.stopPropagation(); lbRotate(90); };
+  $('#lb-rot-save').onclick = e => { e.stopPropagation(); lbRotateSave(); };
   $('#lb-del').onclick = e => { e.stopPropagation(); lbDelete(); };
   $('#lb-replace').onclick = e => { e.stopPropagation(); lbReplace(); };
   $('#lb-undo-btn').onclick = e => { e.stopPropagation(); lbUndo(); };
@@ -2355,7 +2470,7 @@ function lbEnsure() {
 function lbZoom(d) { if (!LB) return; LB.scale = Math.min(6, Math.max(0.5, LB.scale + d)); lbApply(); }
 function lbApply() {
   const img = $('#lb-img'); if (!img || !LB) return;
-  img.style.transform = `translate(${LB.tx}px,${LB.ty}px) scale(${LB.scale})`;
+  img.style.transform = `translate(${LB.tx}px,${LB.ty}px) rotate(${LB.rot || 0}deg) scale(${LB.scale})`;
   img.style.cursor = LB.scale > 1 ? 'grab' : 'zoom-in';
 }
 function lbShow() {
@@ -2372,7 +2487,32 @@ function lbShow() {
   img.onload = () => { loading.style.display = 'none'; img.style.opacity = 1; };
   img.onerror = () => { loading.style.display = ''; loading.innerHTML = '⚠️ 图片加载失败，<a href="javascript:void(0)" onclick="lbShow()" style="color:#fff;text-decoration:underline">点击重试</a>'; };
   img.src = LB.imgs[LB.idx];
-  LB.scale = 1; LB.tx = 0; LB.ty = 0; lbApply();
+  LB.scale = 1; LB.tx = 0; LB.ty = 0; LB.rot = 0; lbApply();
+}
+// 旋转：先只改视角（临时），点「保存角度」才真正写回原图
+function lbRotate(deg) {
+  if (!LB) return;
+  LB.rot = ((LB.rot || 0) + deg + 360) % 360;
+  lbApply();
+}
+async function lbRotateSave() {
+  if (!LB) return;
+  if (!LB.rot) return toast('先点 ↺ / ↻ 调整方向，再保存', 'err');
+  if (typeof LB.onReplace !== 'function') return toast('当前页面不支持写回角度', 'err');
+  const btn = $('#lb-rot-save');
+  if (btn) { btn.disabled = true; btn.textContent = '保存中…'; }
+  try {
+    const url = await rotateImg(LB.imgs[LB.idx], LB.rot);
+    LB.onReplace(LB.idx, url);
+    LB.imgs[LB.idx] = url;
+    LB.rot = 0;
+    lbShow();
+    toast('已按当前方向保存，刷新后仍生效', 'ok');
+  } catch (e) {
+    toast(e.message || '保存角度失败', 'err');
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = '💾 保存角度'; }
+  }
 }
 function lbNav(d) { if (!LB || LB.imgs.length < 2) return; LB.idx = (LB.idx + d + LB.imgs.length) % LB.imgs.length; lbShow(); }
 function lbDelete() {
@@ -3232,31 +3372,98 @@ function weeklyInsight(name, { wkNew, wkReviews, wkKilled, weak, qs }) {
   return name + ' 本周稳步前进（复习 ' + wkReviews + ' 次 / 消灭 ' + wkKilled + ' 道），' + (weak[0] ? '重点关注「' + weak[0].k.split('|')[1] + '」。' : '继续保持！');
 }
 // （目标设定 UI 已按需求 4.3 移除，改为「各科错题列表」；后端 /api/goals 接口与历史数据保留，如需恢复可直接加回入口）
-// 打印错题本：先弹学科筛选（单选/多选/全选），按学科分组排版；「全部学生」视图再按学生分组
-window.openPrintPicker = targetId => {
-  const qs = S.data.questions || [];
+// 打印错题本：选学生范围 → 学科 → 日期段 → 逐题勾选，只打印勾中的题
+let PPR = { targetId: null, all: [], user: null };
+window.openPrintPicker = async targetId => {
+  const d = targetId === 'all' ? S.data : await loadData(targetId);
+  const qs = ((d && d.questions) || []).slice();
+  PPR = { targetId, all: qs, user: (d && d.user) || null };
+  if (!qs.length) return toast('还没有错题可打印', 'err');
   const present = SUBJECTS.filter(s => qs.some(q => q.subject === s));
   const list = present.length ? present : SUBJECTS;
+  const dates = qs.map(q => (q.createdAt || '').slice(0, 10)).filter(Boolean).sort();
+  const minD = dates[0] || '', maxD = dates[dates.length - 1] || '';
+  const who = targetId === 'all' ? '全部学生' : (d.user ? nick(d.user.name) : '');
   openModal(`
     <button class="modal-close" onclick="closeModal()">×</button>
-    <h2>🖨️ 打印错题本 —— 选择学科</h2>
-    <div style="font-size:12.5px;color:var(--ink-2);margin-bottom:10px">勾选要打印的学科（可单选 / 多选 / 全选），打印时按学科分组排版，含题目图片、题干、知识点、错因、难度、分值。</div>
-    <label style="display:block;font-size:13.5px;margin-bottom:6px"><input type="checkbox" id="ps-all" checked onchange="$$('.ps-sub').forEach(c => c.checked = this.checked)"> <b>全选</b></label>
-    <div style="display:flex;flex-wrap:wrap;gap:12px;margin:6px 0 14px">
-      ${list.map(s => `<label style="font-size:13.5px"><input type="checkbox" class="ps-sub" value="${s}" checked onchange="$('#ps-all').checked = $$('.ps-sub').every(c => c.checked)"> ${SUB_ICON[s] || ''}${s}</label>`).join('')}
+    <h2>🖨️ 打印错题本 —— ${esc(who)}</h2>
+    <div style="font-size:12.5px;color:var(--ink-2);margin-bottom:10px">按学科与日期先缩小范围，再逐题勾选。默认全选，取消勾选即不打印，生成后可直接打印或另存为 PDF。</div>
+    <div class="row" style="gap:12px;align-items:center;flex-wrap:wrap">
+      <b style="font-size:13px">学科</b>
+      <label style="font-size:13px"><input type="checkbox" id="pp-sub-all" checked onchange="$$('.pp-sub').forEach(c => c.checked = this.checked);ppRender()"> 全选</label>
+      ${list.map(s => `<label style="font-size:13px"><input type="checkbox" class="pp-sub" value="${s}" checked onchange="$('#pp-sub-all').checked = $$('.pp-sub').every(c => c.checked);ppRender()"> ${SUB_ICON[s] || ''}${s}</label>`).join('')}
     </div>
-    <div style="text-align:right"><button class="btn" onclick="doPrintBank('${targetId}')">🖨️ 生成打印版</button></div>`);
+    <div class="row" style="gap:8px;align-items:center;flex-wrap:wrap;margin-top:8px">
+      <b style="font-size:13px">日期</b>
+      <input type="date" id="pp-from" value="${minD}" onchange="ppRender()">
+      <span style="font-size:12px;color:var(--ink-2)">至</span>
+      <input type="date" id="pp-to" value="${maxD}" onchange="ppRender()">
+      <button class="btn ghost sm" onclick="ppQuick(7)">近 7 天</button>
+      <button class="btn ghost sm" onclick="ppQuick(30)">近 30 天</button>
+      <button class="btn ghost sm" onclick="ppQuick(0)">全部时间</button>
+    </div>
+    <div class="row" style="gap:8px;align-items:center;margin-top:10px">
+      <b style="font-size:13px">题目</b>
+      <button class="btn ghost sm" onclick="ppSel('all')">全选</button>
+      <button class="btn ghost sm" onclick="ppSel('none')">全不选</button>
+      <button class="btn ghost sm" onclick="ppSel('invert')">反选</button>
+      <span id="pp-count" style="font-size:12.5px;color:var(--ink-2);margin-left:auto"></span>
+    </div>
+    <div id="pp-list" style="max-height:300px;overflow:auto;border:1px solid var(--line);border-radius:8px;padding:6px;margin-top:6px"></div>
+    <div style="text-align:right;margin-top:12px"><button class="btn" onclick="doPrintBank()">🖨️ 生成打印版</button></div>`);
+  ppRender();
 };
-window.doPrintBank = async targetId => {
-  const subs = $$('.ps-sub').filter(c => c.checked).map(c => c.value);
-  if (!subs.length) return toast('请至少勾选一个学科', 'err');
+function ppFilter() {
+  const subs = $$('.pp-sub').filter(c => c.checked).map(c => c.value);
+  const from = ($('#pp-from') || {}).value || '';
+  const to = ($('#pp-to') || {}).value || '';
+  return (PPR.all || []).filter(q => {
+    if (subs.length && !subs.includes(q.subject)) return false;
+    const day = (q.createdAt || '').slice(0, 10);
+    if (from && day && day < from) return false;
+    if (to && day && day > to) return false;
+    return true;
+  });
+}
+window.ppRender = () => {
+  const el = $('#pp-list'); if (!el) return;
+  const list = ppFilter().sort((a, b) => (a.createdAt || '') < (b.createdAt || '') ? -1 : 1);
+  el.innerHTML = list.length ? list.map(q => `<label class="pp-item"><input type="checkbox" class="pp-ck" value="${q.id}" checked onchange="ppCount()">
+      <span class="pp-day">${esc((q.createdAt || '').slice(5, 10) || '—')}</span>
+      <span class="pp-sub-tag">${esc(q.subject)}</span>
+      <span class="pp-kp">${esc(q.knowledgePoint || '未标注')}</span>
+      <span class="pp-txt">${esc((q.content || '').replace(/\s+/g, ' ').slice(0, 46))}</span>
+      ${(q.images || []).length ? '<span class="pp-fig">图</span>' : ''}</label>`).join('')
+    : '<div style="padding:12px;font-size:13px;color:var(--ink-2)">该筛选条件下没有题目</div>';
+  ppCount();
+};
+window.ppCount = () => {
+  const all = $$('.pp-ck'), n = all.filter(c => c.checked).length;
+  const el = $('#pp-count');
+  if (el) el.textContent = `已选 ${n} / ${all.length} 题`;
+};
+window.ppSel = mode => {
+  $$('.pp-ck').forEach(c => { c.checked = mode === 'all' ? true : mode === 'none' ? false : !c.checked; });
+  ppCount();
+};
+window.ppQuick = days => {
+  const from = $('#pp-from'), to = $('#pp-to');
+  if (!days) { from.value = ''; to.value = ''; ppRender(); return; }
+  const iso = dt => new Date(dt.getTime() - dt.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+  const now = new Date();
+  from.value = iso(new Date(now.getTime() - days * 864e5));
+  to.value = iso(now);
+  ppRender();
+};
+window.doPrintBank = async () => {
+  const ids = $$('.pp-ck').filter(c => c.checked).map(c => c.value);
+  if (!ids.length) return toast('请至少勾选一道题', 'err');
+  const qs = (PPR.all || []).filter(q => ids.includes(q.id));
   closeModal();
-  if (targetId === 'all') return printMergedBank(subs);
-  const d = await loadData(targetId);
-  const qs = d.questions.filter(q => subs.includes(q.subject));
-  if (!qs.length) return toast('所选学科暂时没有错题', 'err');
-  printHtml(`🌸 ${esc(d.user.name)} 的错题本`, `
-    <div class="p-sub">${esc(d.user.grade)} ${esc(d.user.school)} ｜ ${today()} ｜ 共 ${qs.length} 题（${subs.join('、')}）｜ 桃花岛 · 逍遥错题铺</div>
+  if (PPR.targetId === 'all') return printMergedBank(qs);
+  const u = PPR.user || S.user;
+  printHtml(`🌸 ${esc(u.name)} 的错题本`, `
+    <div class="p-sub">${esc(u.grade || '')} ${esc(u.school || '')} ｜ ${today()} ｜ 共 ${qs.length} 题（${[...new Set(qs.map(q => q.subject))].join('、')}）｜ 桃花岛 · 逍遥错题铺</div>
     ${subjectSections(qs)}`);
 };
 function subjectSections(qs) {
@@ -3271,12 +3478,11 @@ function subjectSections(qs) {
       <small style="color:#999">错因：${esc(q.errorCause || '未归因')} ｜ 已错 ${q.wrongCount} 次 ｜ 掌握度 ${q.mastery}%</small></div>`).join('');
   }).join('');
 }
-function printMergedBank(subs) {
-  const qs = (S.data.questions || []).filter(q => subs.includes(q.subject));
-  if (!qs.length) return toast('所选学科暂时没有错题', 'err');
+function printMergedBank(qs) {
+  if (!qs || !qs.length) return toast('没有可打印的题目', 'err');
   const kids = students();
   printHtml('🌸 全部学生的错题本', `
-    <div class="p-sub">${today()} ｜ 共 ${qs.length} 题（${subs.join('、')}）｜ 桃花岛 · 逍遥错题铺</div>
+    <div class="p-sub">${today()} ｜ 共 ${qs.length} 题（${[...new Set(qs.map(q => q.subject))].join('、')}）｜ 桃花岛 · 逍遥错题铺</div>
     ${kids.map(k => {
       const kqs = qs.filter(q => q.userId === k.id);
       if (!kqs.length) return '';

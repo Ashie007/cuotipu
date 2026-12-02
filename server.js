@@ -1029,6 +1029,8 @@ const routes = {
       : Array.from({ length: count }, (_, i) => LEVELS[(startLv + i) % 3]);
     const prevFps = (item.variantHistory || []).slice(-24);
     const subj = SUBJ_GEN[item.subject] || SUBJ_GEN['数学'];
+    // 原题是否含图：含图题的变式必须保留图形，不能降级成纯文字题（用户诉求：优选同类带图题）
+    const hasFigOrigin = !!(item.hasFigure || (Array.isArray(item.images) && item.images.length));
     // —— 出题 prompt 构造（mode: full=完整要求含图形 / simple=降低图形复杂度 / notext=文字自描述版 / basic=同考点基础题兜底）——
     function buildPrompt(mode, need) {
       const lvNeed = lvSpec.slice(0, need);
@@ -1042,8 +1044,11 @@ const routes = {
       rules.push('学段匹配' + (owner.grade || '初中') + '考纲，不出超纲考点。');
       if (prevFps.length) rules.push('以下已出过的题不得重复或高度雷同（题干开头）：' + prevFps.join(' ｜ '));
       rules.push('题目必须自包含：学生只看平台上的题干+图形就能作答，不需要任何外部材料；禁止输出残缺单词（如 riangle），禁止输出无法渲染的 LaTeX 命令。');
-      if (mode === 'full') rules.push('配图规则：' + FIG_SPEC_DOC + '\n本题科可用图形类型：' + subj.figs + '。');
-      if (mode === 'simple') rules.push('配图规则：如必须配图，只用最简单示意图（' + subj.figs + '），规格同上但元素尽量少；能用文字说清的就不要配图。' + FIG_SPEC_DOC);
+      if (mode === 'full') rules.push('配图规则：' + FIG_SPEC_DOC + '\n本题科可用图形类型：' + subj.figs + '。'
+        + (hasFigOrigin ? '\n【原题含图，必须配图】原题带图形（' + (item.figureDesc || '见原题图片') + '），本题变式必须同样输出 figure 字段，图形要承载与被考查关系同类的结构（如原题是电路图就画电路图、是几何图形就画几何图形），不得改成纯文字叙述题。' : ''));
+      if (mode === 'simple') rules.push('配图规则：' + (hasFigOrigin
+        ? '【原题含图】只允许简化图形元素，不得取消配图。'
+        : '如必须配图，只用最简单示意图（' + subj.figs + '），规格同上但元素尽量少；能用文字说清的就不要配图。') + FIG_SPEC_DOC);
       if (mode === 'notext') rules.push('本轮【禁止配图、禁止在题干出现"如图/下图/图中"等图引用词】：若题目原本需要图形，把图形承载的全部条件用文字完整写出（例：不写"如图，在△ABC中"，而写"在△ABC中，AB=AC，∠A=40°，D 为 BC 中点"），保证脱离图形也能独立作答。');
       if (mode === 'basic') rules.push('本轮只出【同考点基础题】：把复杂题型简化成本考点最基础的考查形式（如实验探究题换成基础选择题），确保一定能出出来。');
       const fmt = '只输出合法 JSON 数组（不要 markdown 代码围栏、不要任何多余解释、字符串内不要出现未转义的换行）：[{"level":"' + lvNeed[0] + '","content":"题干全文（选择题含 A. B. C. D. 选项）","answerKey":"选择题正确选项字母（非选择题填空字符串）","answer":"参考答案与完整解析","echo":"一句话错因回扣：本题与你在原题中的错因（' + (item.errorCause || '未标注') + '）如何对应"' + (mode === 'full' || mode === 'simple' ? ',"figure":图形规格对象（无图则省略该字段）,"textAlt":"配图题必填：脱离图形也能独立作答的文字版题干（无图题省略该字段）"' : '') + '}' + lvNeed.slice(1).map(l => ', {"level":"' + l + '","content":"...","answerKey":"...","answer":"...","echo":"..."}').join('') + ']';
@@ -1086,7 +1091,8 @@ const routes = {
     }
     try {
       // —— 四级降级链：full → simple → notext → basic，攒够 count 道为止；部分失败自动补 ——
-      const chain = ['full', 'simple', 'notext', 'basic'];
+      // 含图原题：把 notext（强制砍图）排到最后，宁可先试 basic 也优先保住图形
+      const chain = hasFigOrigin ? ['full', 'simple', 'basic', 'notext'] : ['full', 'simple', 'notext', 'basic'];
       let vars = [], usedMode = 'full', lastErr = '';
       for (const mode of chain) {
         if (vars.length >= count) break;

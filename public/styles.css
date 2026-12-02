@@ -5,6 +5,28 @@
   --green:#4caf7d; --red:#e0506e; --gold:#d9a441; --blue:#5b8dd9;
   --shadow:0 2px 12px rgba(201,95,125,.10);
 }
+
+/* ===== 题图缩略图条（草稿区 / 编辑弹窗共用） ===== */
+.img-strip{display:flex;flex-wrap:wrap;gap:8px;align-items:flex-start;margin:6px 0 10px}
+.img-cell{position:relative;width:96px;height:96px;border:1px solid var(--line);border-radius:8px;overflow:hidden;background:#fff;flex:0 0 auto}
+.img-cell img{width:100%;height:100%;object-fit:cover;cursor:zoom-in;display:block}
+.img-cell .ic{position:absolute;width:22px;height:22px;border:none;border-radius:50%;background:rgba(58,46,51,.62);color:#fff;font-size:13px;line-height:1;cursor:pointer;display:flex;align-items:center;justify-content:center;padding:0}
+.img-cell .ic.rot{right:28px;bottom:4px}
+.img-cell .ic.del{right:4px;bottom:4px;background:rgba(224,80,110,.9)}
+.img-cell .ic:hover{filter:brightness(1.15)}
+.img-add{width:96px;height:96px;border:1px dashed var(--line);border-radius:8px;background:var(--peach-xl);color:var(--ink-2);font-size:18px;cursor:pointer;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px}
+.img-add span{font-size:11.5px}
+.img-add:hover{border-color:var(--peach-d);color:var(--peach-d)}
+
+/* ===== 打印选择器：题目勾选列表 ===== */
+.pp-item{display:flex;align-items:center;gap:8px;padding:6px 8px;border-radius:6px;font-size:12.5px;cursor:pointer}
+.pp-item:hover{background:var(--peach-xl)}
+.pp-item input{margin:0;flex:0 0 auto}
+.pp-day{color:var(--ink-2);flex:0 0 44px;font-variant-numeric:tabular-nums}
+.pp-sub-tag{background:var(--peach-l);color:var(--peach-d);border-radius:4px;padding:0 5px;font-size:11.5px;flex:0 0 auto}
+.pp-kp{color:var(--ink-2);flex:0 0 auto;max-width:118px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pp-txt{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pp-fig{color:var(--ink-2);font-size:11px;border:1px solid var(--line);border-radius:4px;padding:0 4px;flex:0 0 auto}
 *{box-sizing:border-box;margin:0;padding:0}
 body{font-family:"Microsoft YaHei","PingFang SC","STKaiti",sans-serif;background:linear-gradient(160deg,#fff8fa 0%,#fdf1f4 50%,#fbeee9 100%);color:var(--ink);min-height:100vh}
 button{font-family:inherit;cursor:pointer}
