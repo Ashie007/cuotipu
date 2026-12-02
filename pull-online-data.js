@@ -4,7 +4,10 @@
 const fs = require('fs');
 const path = require('path');
 
-const ONLINE = 'https://cuotipu-21253.app.workbuddy.host';
+const ONLINE = 'https://cuotipu-25824.app.workbuddy.host';
+// 分享码：平台要求带 sharecode 才能访问应用，缺失会返回 403「链接不完整」
+const SHARECODE = 'HUOO7GTRC7';
+const SC = '?sharecode=' + SHARECODE;
 // 管理员凭据从 seed.local.json（已 .gitignore）或环境变量读取，代码库内不留明文。
 const ADMIN = (() => {
   if (process.env.CUOTIPU_ADMIN_USER && process.env.CUOTIPU_ADMIN_PWD) {
@@ -20,12 +23,19 @@ const ADMIN = (() => {
 const DIR = __dirname;
 
 (async () => {
-  const login = await fetch(ONLINE + '/api/login', {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(ADMIN)
+  // 先访问一次首页取会话 cookie，后续接口请求带上；否则平台网关直接 403
+  const home = await fetch(ONLINE + '/' + SC);
+  if (!home.ok) throw new Error('线上首页不可达：HTTP ' + home.status + '（应用可能已下线或分享码失效）');
+  const ck = (home.headers.getSetCookie ? home.headers.getSetCookie() : []).map(x => x.split(';')[0]).join('; ');
+
+  const login = await fetch(ONLINE + '/api/login' + SC, {
+    method: 'POST',
+    headers: Object.assign({ 'Content-Type': 'application/json' }, ck ? { Cookie: ck } : {}),
+    body: JSON.stringify(ADMIN)
   }).then(r => r.json());
   if (!login.token) throw new Error('线上登录失败：' + JSON.stringify(login));
 
-  const res = await fetch(ONLINE + '/api/backup', { headers: { 'X-Token': login.token } });
+  const res = await fetch(ONLINE + '/api/backup' + SC, { headers: Object.assign({ 'X-Token': login.token }, ck ? { Cookie: ck } : {}) });
   if (!res.ok) throw new Error('拉取线上备份失败：HTTP ' + res.status);
   const text = await res.text();
   const db = JSON.parse(text);
