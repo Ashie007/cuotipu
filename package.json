@@ -1,0 +1,9 @@
+{
+  "name": "taohuadao-cuotipu",
+  "version": "1.0.0",
+  "description": "桃花岛-逍遥错题铺 - 错题收集与分析平台",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  }
+}

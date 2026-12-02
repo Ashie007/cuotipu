@@ -1,0 +1,21 @@
+# 凭证与敏感配置（安全红线 #2，严禁提交）
+vlm_config.json
+seed.local.json
+.env
+.env.*
+*.key
+*.pem
+
+# 学生数据与运行产物（个人信息，严禁提交）
+data.json
+data.json.*
+manual/
+backup_*/
+
+# 依赖与缓存
+node_modules/
+__pycache__/
+*.pyc
+*.log
+.DS_Store
+Thumbs.db

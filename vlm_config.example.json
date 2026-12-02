@@ -1,0 +1,6 @@
+{
+  "baseUrl": "https://ark.cn-beijing.volces.com/api/v3",
+  "apiKey": "PASTE_YOUR_API_KEY_HERE",
+  "model": "ep-你的推理接入点ID",
+  "_comment": "复制本文件为 vlm_config.json 并填入真实 Key；vlm_config.json 已被 .gitignore 排除，严禁提交。"
+}

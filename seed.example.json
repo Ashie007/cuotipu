@@ -1,0 +1,29 @@
+[
+  {
+    "id": "u1",
+    "username": "student_a",
+    "password": "CHANGE_ME",
+    "name": "学生A",
+    "role": "student",
+    "grade": "初二",
+    "school": "示例学校"
+  },
+  {
+    "id": "u2",
+    "username": "student_b",
+    "password": "CHANGE_ME",
+    "name": "学生B",
+    "role": "student",
+    "grade": "初三",
+    "school": "示例学校"
+  },
+  {
+    "id": "u3",
+    "username": "admin",
+    "password": "CHANGE_ME",
+    "name": "家长",
+    "role": "admin",
+    "grade": "",
+    "school": "家长·教练"
+  }
+]
