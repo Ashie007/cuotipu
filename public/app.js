@@ -574,6 +574,8 @@ async function viewAdd() {
       <div class="add-actions">
         <button class="btn ghost" onclick="$('#file-pdf').click()">📄 导入 PDF</button>
         <input id="file-pdf" type="file" accept="application/pdf" multiple style="display:none" onchange="onPdfPicked(this)">
+        <button class="btn ghost" onclick="$('#file-office').click()">📝 导入 Word/PPT/Excel</button>
+        <input id="file-office" type="file" accept=".docx,.pptx,.xlsx,.doc,.ppt,.xls" multiple style="display:none" onchange="onOfficePicked(this)">
         <button class="btn ghost" id="btn-voice" onclick="voiceEntry()">🎤 语音录入题目</button>
         <button class="btn ghost" onclick="addManualDraft()">✍️ 手动添加题目</button>
       </div>
@@ -627,6 +629,133 @@ function onImagesPicked(input) {
   });
   input.value = '';
 }
+// =====================================================
+// Word / PPT / Excel 导入（2026-12-04 新增）
+// 思路：Office 文件无法像 PDF 那样渲染成图再框选，改为「提取文字 → 按题号拆成多道草稿」，
+//      同时把原文件归档到试卷资料库（预览时直接显示提取的文本）。
+// 依赖库均放在 public/vendor/ 本地，不依赖外网 CDN。
+// =====================================================
+const _officeLib = {};
+function loadOfficeLib(name) {
+  const MAP = {
+    mammoth: { src: 'vendor/mammoth.browser.min.js', test: () => window.mammoth },
+    xlsx: { src: 'vendor/xlsx.full.min.js', test: () => window.XLSX },
+    jszip: { src: 'vendor/jszip.min.js', test: () => window.JSZip }
+  };
+  const cfg = MAP[name];
+  if (!cfg) return Promise.resolve(false);
+  if (cfg.test()) return Promise.resolve(true);
+  if (_officeLib[name]) return _officeLib[name];
+  _officeLib[name] = new Promise(resolve => {
+    const s = document.createElement('script');
+    s.src = cfg.src;
+    s.onload = () => resolve(!!cfg.test());
+    s.onerror = () => { _officeLib[name] = null; resolve(false); };
+    document.head.appendChild(s);
+    setTimeout(() => resolve(!!cfg.test()), 25000);
+  });
+  return _officeLib[name];
+}
+const OFFICE_EXT = ['docx', 'pptx', 'xlsx'];
+const officeExt = name => (String(name || '').split('.').pop() || '').toLowerCase();
+
+async function extractDocxText(file) {
+  if (!await loadOfficeLib('mammoth')) throw new Error('Word 解析组件加载失败');
+  const r = await window.mammoth.extractRawText({ arrayBuffer: await file.arrayBuffer() });
+  return String(r.value || '');
+}
+async function extractXlsxText(file) {
+  if (!await loadOfficeLib('xlsx')) throw new Error('Excel 解析组件加载失败');
+  const wb = window.XLSX.read(await file.arrayBuffer(), { type: 'array' });
+  const parts = [];
+  (wb.SheetNames || []).forEach(n => {
+    const csv = window.XLSX.utils.sheet_to_csv(wb.Sheets[n]);
+    if (csv && csv.trim()) parts.push('【工作表：' + n + '】\n' + csv);
+  });
+  return parts.join('\n\n');
+}
+async function extractPptxText(file) {
+  if (!await loadOfficeLib('jszip')) throw new Error('PPT 解析组件加载失败');
+  const zip = await window.JSZip.loadAsync(await file.arrayBuffer());
+  const slides = Object.keys(zip.files)
+    .filter(n => /^ppt\/slides\/slide\d+\.xml$/.test(n))
+    .sort((a, b) => (+(a.match(/\d+/) || [0])[0]) - (+(b.match(/\d+/) || [0])[0]));
+  const out = [];
+  for (const n of slides) {
+    const xml = await zip.file(n).async('string');
+    const doc = new DOMParser().parseFromString(xml, 'application/xml');
+    const ts = Array.from(doc.getElementsByTagName('a:t')).map(e => e.textContent || '').filter(x => x.trim());
+    if (ts.length) out.push('【第 ' + (+(n.match(/\d+/) || [0])[0]) + ' 页】\n' + ts.join(''));
+  }
+  return out.join('\n\n');
+}
+async function extractOfficeText(file, ext) {
+  ext = ext || officeExt(file.name);
+  if (ext === 'docx') return extractDocxText(file);
+  if (ext === 'xlsx') return extractXlsxText(file);
+  if (ext === 'pptx') return extractPptxText(file);
+  return '';
+}
+
+// 按题号把整份文本拆成多道题：识别行首的 1. / 1、/ 第1题 / （1）
+function splitIntoQuestions(text) {
+  const raw = String(text || '').replace(/\r/g, '');
+  const lines = raw.split('\n');
+  // 支持四种题号写法：1. / 1、 / 1） / 第1题 / (1)
+  const RE = /^\s*(?:第\s*\d{1,3}\s*[题小]|[(（]\s*\d{1,2}\s*[)）]|\d{1,3}\s*[.、．)）])\s*\S/;
+  const groups = [];
+  let cur = [];
+  for (const ln of lines) {
+    if (RE.test(ln)) {
+      if (cur.join('\n').trim()) groups.push(cur.join('\n').trim());
+      cur = [ln];
+    } else {
+      if (cur.length) cur.push(ln);
+      else if (ln.trim()) cur = [ln];
+    }
+  }
+  if (cur.join('\n').trim()) groups.push(cur.join('\n').trim());
+  const nice = groups.filter(g => g.replace(/\s/g, '').length >= 6);
+  if (!nice.length) return [raw.trim()].filter(Boolean);
+  // 若切得太碎（某段极短），合并回前一段
+  const merged = [];
+  nice.forEach(g => {
+    if (merged.length && g.replace(/\s/g, '').length < 10) merged[merged.length - 1] += '\n' + g;
+    else merged.push(g);
+  });
+  return merged;
+}
+
+async function onOfficePicked(input) {
+  const files = Array.from(input.files || []); input.value = '';
+  if (!files.length) return;
+  for (const f of files) {
+    const ext = officeExt(f.name);
+    if (!OFFICE_EXT.includes(ext)) {
+      toast('《' + f.name + '》是旧版 Office 格式，请在 Office 里「另存为」.' + ext + 'x 后再上传', 'err');
+      archiveFile(f).catch(() => {});
+      continue;
+    }
+    try {
+      toast('正在解析《' + f.name + '》…');
+      const text = await extractOfficeText(f, ext);
+      archiveFile(f, { text }).catch(() => {});   // 归档（带提取文本，供资料库预览）
+      if (!text.trim()) {
+        toast('《' + f.name + '》里没读到文字（可能是扫描图或纯图片排版），请改用截图上传', 'err');
+        continue;
+      }
+      const parts = splitIntoQuestions(text);
+      const examName = f.name.replace(/\.[^.]+$/, '');
+      parts.forEach(p => pushDraft({ content: p.slice(0, 5000), source: '文档导入', exam: examName }));
+      renderDrafts();
+      toast('《' + f.name + '》已拆成 ' + parts.length + ' 道题，请逐题校对后入铺', 'ok');
+    } catch (e) {
+      toast('《' + f.name + '》解析失败：' + (e.message || e) + '（可改用截图上传）', 'err');
+      archiveFile(f).catch(() => {});
+    }
+  }
+}
+
 // --- PDF 导入：pdf.js 把每页渲染成图片，走统一切题/框选流程 ---
 let _pdfjsLoading = null;
 function loadPdfJs() {
@@ -3894,12 +4023,23 @@ window.makeReport = () => {
 // =====================================================
 // 试卷资料库（2026-12-03 新增）：上传的 PDF 自动归档，含日期与删除键
 // =====================================================
-// 2026-12-04：改为通用归档 —— 图片与 PDF 都收（原仅 PDF）
-async function archiveFile(file) {
+// 2026-12-04：通用归档 —— 图片 / PDF / Word / PPT / Excel 全部收；
+// Office 文件在归档时顺带提取文本（预览时直接显示，不用等下载）
+async function archiveFile(file, opts) {
+  opts = opts || {};
   try {
-    if (file.size > 6 * 1048576) { console.warn('[archive] 文件过大，跳过归档:', file.name); return; }
+    if (file.size > 10 * 1048576) { console.warn('[archive] 文件过大，跳过归档:', file.name); return; }
+    const ext = officeExt(file.name);
+    let kind = 'file';
+    if (/^image\//.test(file.type || '') || ['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp', 'tif', 'tiff'].includes(ext)) kind = 'image';
+    else if (ext === 'pdf') kind = 'pdf';
+    else if (ext === 'docx' || ext === 'doc') kind = 'doc';
+    else if (ext === 'pptx' || ext === 'ppt') kind = 'ppt';
+    else if (ext === 'xlsx' || ext === 'xls') kind = 'xls';
+    let text = opts.text || '';
+    if (!text && OFFICE_EXT.includes(ext)) { try { text = await extractOfficeText(file, ext); } catch (e) { } }
     const dataUrl = await new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(r.result); r.onerror = rej; r.readAsDataURL(file); });
-    const r = await api('/api/archive', 'POST', { name: file.name, dataUrl });
+    const r = await api('/api/archive', 'POST', { name: file.name, dataUrl, kind, text: String(text || '').slice(0, 20000) });
     if (r.ok) console.log('[archive] 已归档 ' + file.name);
   } catch (e) { console.warn('[archive] 归档失败:', e && e.message); }
 }
@@ -3908,14 +4048,14 @@ async function viewArchive() {
   if (S.user.role !== 'admin') return;
   let items = [];
   try { const d = await api('/api/archive'); items = d.items || []; } catch (e) { items = []; }
-  const pdfN = items.filter(p => (p.kind || 'pdf') === 'pdf').length;
-  const imgN = items.length - pdfN;
+  const KIND_META = { pdf: { ic: '📄', n: 'PDF', cls: 'blue' }, image: { ic: '🖼', n: '图片', cls: 'gold' }, doc: { ic: '📝', n: 'Word', cls: 'green' }, ppt: { ic: '📽', n: 'PPT', cls: 'purple' }, xls: { ic: '📊', n: 'Excel', cls: 'grey' }, file: { ic: '📎', n: '文件', cls: 'grey' } };
+  const cnt = {};
+  items.forEach(p => { const k = p.kind || 'pdf'; cnt[k] = (cnt[k] || 0) + 1; });
   $('#main').innerHTML = `
     <div class="page-title">🗂️ 试卷资料库</div>
-    <div class="page-sub">上传的试卷与题目照片会自动归档到这里（含日期与删除键）；点「打开查看」直接预览，无需先下载。</div>
+    <div class="page-sub">上传的图片 / PDF / Word / PPT / Excel 都会自动归档（含日期与删除键）；点「打开查看」直接预览，无需先下载。</div>
     <div style="display:flex;gap:10px;align-items:center;margin:10px 0;flex-wrap:wrap">
-      <span class="tag blue">📄 PDF ${pdfN}</span>
-      <span class="tag gold">🖼 图片 ${imgN}</span>
+      ${Object.keys(cnt).map(k => { const m = KIND_META[k] || KIND_META.file; return `<span class="tag ${m.cls}">${m.ic} ${m.n} ${cnt[k]}</span>`; }).join('') || '<span class="tag grey">暂无资料</span>'}
       <span class="tag grey">共 ${items.length} 份</span>
       <span style="flex:1"></span>
       <input id="arc-kw" placeholder="🔍 按文件名筛选" oninput="renderArchiveList()" style="padding:7px 10px;border:1px solid var(--line);border-radius:8px;font-size:13px">
@@ -3933,13 +4073,14 @@ function renderArchiveList() {
     el.innerHTML = `<div class="empty"><span class="ei">🗂️</span>${kw ? '没有匹配的文件' : '还没有归档的资料'}<br><span style="font-size:12px;color:var(--ink-2)">在「录入错题」拍照/导入 PDF，或在「作文评审」上传图片/PDF 后，会自动出现在这里</span></div>`;
     return;
   }
+  const KM = { pdf: { ic: '📄', n: 'PDF', cls: 'blue' }, image: { ic: '🖼', n: '图片', cls: 'gold' }, doc: { ic: '📝', n: 'Word', cls: 'green' }, ppt: { ic: '📽', n: 'PPT', cls: 'purple' }, xls: { ic: '📊', n: 'Excel', cls: 'grey' }, file: { ic: '📎', n: '文件', cls: 'grey' } };
   el.innerHTML = items.map(p => {
-    const isImg = (p.kind || 'pdf') === 'image';
+    const meta = KM[p.kind || 'pdf'] || KM.file;
     return `<div class="report-line" style="align-items:center">
       <span style="display:flex;align-items:center;gap:10px;flex:1;min-width:0;cursor:pointer" onclick="openArchive('${p.id}')" title="点击直接查看">
-        <span style="font-size:20px">${isImg ? '🖼' : '📄'}</span>
+        <span style="font-size:20px">${meta.ic}</span>
         <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600">${esc(p.name)}</span>
-        <span class="tag ${isImg ? 'gold' : 'blue'}">${isImg ? '图片' : 'PDF'}</span>
+        <span class="tag ${meta.cls}">${meta.n}</span>
         <span class="tag grey">📅 ${esc(p.date)}</span>
         <span class="tag">${(p.size / 1048576).toFixed(2)} MB</span>
       </span>
@@ -3956,7 +4097,9 @@ window.openArchive = async id => {
   let d = null;
   try { d = await api('/api/archive?id=' + encodeURIComponent(id)); } catch (e) { return toast('打开失败：' + e.message, 'err'); }
   if (!d || !d.dataUrl) return toast('未找到该文件', 'err');
-  const isImg = (d.kind || 'pdf') === 'image';
+  const kd = d.kind || 'pdf';
+  if (kd === 'doc' || kd === 'ppt' || kd === 'xls' || kd === 'file') return window.openArchiveOffice(id);
+  const isImg = kd === 'image';
   if (isImg) {
     S._arcViewImg = d.dataUrl;
     openModal(`
@@ -3977,6 +4120,26 @@ window.openArchive = async id => {
         <button class="btn grey" onclick="closeModal()">关闭</button>
       </div>`);
   }
+};
+
+// Office 文件预览：显示归档时提取的文本（无需下载）
+window.openArchiveOffice = async (id) => {
+  let d = null;
+  try { d = await api('/api/archive?id=' + encodeURIComponent(id)); } catch (e) { return toast('打开失败：' + e.message, 'err'); }
+  if (!d) return toast('未找到该文件', 'err');
+  const KM = { doc: '📝 Word', ppt: '📽 PPT', xls: '📊 Excel', file: '📎 文件' };
+  const label = KM[d.kind] || '📎 文件';
+  openModal(`
+    <button class="modal-close" onclick="closeModal()">×</button>
+    <h2>${label}　${esc(d.name)}</h2>
+    ${d.text
+      ? `<div style="font-size:12.5px;color:var(--ink-2);margin-bottom:8px">以下是从文件里提取的文字（原版式请下载后用 Office / WPS 打开）</div>
+         <pre style="max-height:64vh;overflow:auto;background:#f7f5f8;border:1px solid var(--line);border-radius:8px;padding:12px;font-family:Consolas,'Microsoft YaHei',monospace;font-size:12.5px;line-height:1.75;white-space:pre-wrap;word-break:break-all">${esc(d.text)}</pre>`
+      : `<div class="empty"><span class="ei">📎</span>这个文件没有可预览的文字（可能是纯图片排版）<br><span style="font-size:12px;color:var(--ink-2)">请下载后用 Office / WPS 打开</span></div>`}
+    <div class="modal-foot">
+      <button class="btn ghost" onclick="downloadArchive('${id}')">⬇️ 下载原文件</button>
+      <button class="btn grey" onclick="closeModal()">关闭</button>
+    </div>`);
 };
 window.downloadArchive = async id => {
   try {

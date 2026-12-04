@@ -2136,19 +2136,21 @@ const routes = {
     if (user.role !== 'admin') return send(res, 403, { error: '仅家长账号可管理' });
     if (q.get('id')) {
       const p = (db.pdfs || []).find(x => x.id === q.get('id'));
-      return send(res, 200, p ? { id: p.id, name: p.name, dataUrl: p.dataUrl, kind: p.kind || 'pdf' } : { error: '未找到' });
+      return send(res, 200, p ? { id: p.id, name: p.name, dataUrl: p.dataUrl, kind: p.kind || 'pdf', text: p.text || '' } : { error: '未找到' });
     }
-    send(res, 200, { items: (db.pdfs || []).map(p => ({ id: p.id, name: p.name, date: p.date, size: p.size, kind: p.kind || 'pdf' })) });
+    send(res, 200, { items: (db.pdfs || []).map(p => ({ id: p.id, name: p.name, date: p.date, size: p.size, kind: p.kind || 'pdf', hasText: !!p.text })) });
   },
   'POST /api/archive': async (req, res, b, q, user) => {
     if (user.role !== 'admin') return send(res, 403, { error: '仅家长账号可管理' });
     const name = String(b.name || '').slice(0, 200);
     const dataUrl = String(b.dataUrl || '');
     if (!name || !dataUrl) return send(res, 400, { error: '参数缺失' });
-    if (dataUrl.length > 8000000) return send(res, 400, { error: 'PDF 过大（上限约 6MB）' });
+    if (dataUrl.length > 14000000) return send(res, 400, { error: '文件过大（上限约 10MB）' });
     if (!Array.isArray(db.pdfs)) db.pdfs = [];
-    const kind = /^data:image\//.test(dataUrl) ? 'image' : 'pdf';
-    db.pdfs.unshift({ id: uid(), name, dataUrl, kind, size: Math.round(dataUrl.length * 0.75), date: today() });
+    const ALLOW = ['image', 'pdf', 'doc', 'ppt', 'xls', 'file'];
+    let kind = ALLOW.includes(b.kind) ? b.kind : (/^data:image\//.test(dataUrl) ? 'image' : 'pdf');
+    const text = String(b.text || '').slice(0, 20000);
+    db.pdfs.unshift({ id: uid(), name, dataUrl, kind, text, size: Math.round(dataUrl.length * 0.75), date: today() });
     if (db.pdfs.length > 60) db.pdfs = db.pdfs.slice(0, 60); // 最多 60 份，最早的自动淘汰
     save(true);
     send(res, 200, { ok: true, count: db.pdfs.length });
