@@ -4,6 +4,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const os = require('os');
+const createRefresh = require('./refresh'); // 「刷新」栏目（每日资讯卡片，零依赖独立模块）
 
 // 全局兜底：云端沙箱环境下任何未捕获异常都不允许杀死进程（否则全线 502）
 process.on('uncaughtException', e => console.error('[uncaught]', e && e.message));
@@ -13,8 +14,9 @@ const ROOT = __dirname;
 const PUB = path.join(ROOT, 'public');
 const PORT = process.env.PORT || 8899;
 
-// 数据文件：优先项目目录，目录只读时（云端沙箱常见）自动降级到系统临时目录
-let DB_FILE = path.join(ROOT, 'data.json');
+// 数据文件：默认项目目录 data.json；DATA_DIR 可指定独立目录（用于并行测试实例，避免与生产实例互相覆盖）
+// 目录只读时（云端沙箱常见）自动降级到系统临时目录
+let DB_FILE = path.join(process.env.DATA_DIR || ROOT, 'data.json');
 (function pickWritablePath() {
   try { fs.writeFileSync(DB_FILE + '.wtest', 'x'); fs.unlinkSync(DB_FILE + '.wtest'); }
   catch (e) {
@@ -28,22 +30,13 @@ let DB_FILE = path.join(ROOT, 'data.json');
 })();
 
 // ---------- 数据层 ----------
-// 初始账号（含真实姓名、学校、密码）外置到 seed.local.json，该文件已被 .gitignore 排除。
-// 代码库内不保留任何真实凭据与个人信息；文件缺失时初始账号为空，不影响已有 data.json 的运行。
-function seedUsers() {
-  try {
-    const p = path.join(__dirname, 'seed.local.json');
-    if (!fs.existsSync(p)) return [];
-    const arr = JSON.parse(fs.readFileSync(p, 'utf8'));
-    return Array.isArray(arr) ? arr : [];
-  } catch (e) {
-    console.error('[seed] 读取 seed.local.json 失败:', e && e.message);
-    return [];
-  }
-}
 function seed() {
   return {
-    users: seedUsers(),
+    users: [
+      { id: 'u1', username: 'ayao',  password: '654321', name: '阿遥', role: 'student', grade: '初二', school: '深圳宝安外国语学校' },
+      { id: 'u2', username: 'atong', password: '123456', name: '阿通', role: 'student', grade: '初三', school: '深圳宝安中学' },
+      { id: 'u3', username: 'sier',  password: '123456', name: '思迩', role: 'admin',   grade: '',     school: '家长·教练' }
+    ],
     questions: [],   // 错题
     essays: [],      // 作文评审（语文）
     practiceLog: [], // 举一反三练习记录 {userId, qid, vid, kp, subject, correct, date}
@@ -54,6 +47,51 @@ function seed() {
     trash: []        // 回收站：软删除的错题（保留 30 天）
   };
 }
+// ---------- 中学生模拟实验（PhET 工具箱）映射表 ----------
+// 独立文件 data.phet.json，与错题库data.json 完全隔离（模块不读取错题、不生成任务、不判对错）。
+// 内容为2026.10.05 逐条实测结果：44 条中文仿真全部 HTTP 200 且允许 iframe 嵌入。
+const PHET_FILE = path.join(ROOT, 'data.phet.json');
+const PHET_SITE = 'https://phet.colorado.edu/zh_CN/';
+const PHET_OFFLINE = 'https://phet.colorado.edu/zh_CN/offline-access';
+let phetCache = null;
+function persistPhet() {
+  try { fs.writeFileSync(PHET_FILE, JSON.stringify({ _meta: { updatedAt: new Date().toISOString().slice(0, 10), license: 'CC-BY-4.0', attribution: phetSims().length + ' 条仿真，版权归 PhET Interactive Simulations, University of Colorado Boulder' }, sims: phetCache }, null, 2), 'utf8'); }
+  catch (e) { console.error('[lab] 映射表写盘失败:', e && e.message); }
+}
+function phetSims() {
+  if (phetCache) return phetCache;
+  try {
+    const raw = JSON.parse(fs.readFileSync(PHET_FILE, 'utf8'));
+    phetCache = Array.isArray(raw) ? raw : (raw.sims || []);
+  } catch (e) {
+    console.error('[lab] 映射表读取失败:', e && e.message);
+    phetCache = [];
+  }
+  return phetCache;
+}
+// 收藏/最近/指南状态查询：孩子只看自己；家长可指定 userId 查看某个孩子（数据隔离 R1/R2）
+function labStateFor(user, userId) {
+  const target = (user.role === 'admin' && userId) ? (db.users.find(u => u.id === userId) || user) : user;
+  const favs = (db.labFavs && db.labFavs[target.id]) || [];
+  const recent = (db.labRecent && db.labRecent[target.id]) || [];
+  const slugs = new Set(phetSims().map(s => s.slug));
+  return {
+    user: { id: target.id, name: target.name, role: target.role, grade: target.grade },
+    favs: favs.filter(x => slugs.has(x)),          // 过滤已下架/失效 slug，避免前端渲染死链
+    recent: recent.filter(x => slugs.has(x)),
+    guideState: (db.labGuide && db.labGuide[target.id]) || 'open',
+    // 家长视角：附带两个孩子的汇总（不改变本人数据）
+    kids: user.role === 'admin'
+      ? db.users.filter(u => u.role === 'student').map(u => ({
+          id: u.id, name: u.name, grade: u.grade,
+          favCount: ((db.labFavs && db.labFavs[u.id]) || []).length,
+          recentCount: ((db.labRecent && db.labRecent[u.id]) || []).length,
+          lastOpen: u.name + '最近打开过 ' + (((db.labRecent && db.labRecent[u.id]) || [])[0] || '—')
+        }))
+      : []
+  };
+}
+
 let db;
 function persist() {
   try { fs.writeFileSync(DB_FILE, JSON.stringify(db, null, 1)); }
@@ -67,11 +105,34 @@ function load() {
   if (!Array.isArray(db.practiceLog)) db.practiceLog = []; // 举一反三练习记录
   if (!Array.isArray(db.feynmanLog)) db.feynmanLog = []; // 2026.09.29 v2.2 费曼评判记录
   if (!Array.isArray(db.trash)) db.trash = []; // 2026.09.29 v3 回收站（删除的错题保留 30 天可恢复）
+  if (!Array.isArray(db.pdfs)) db.pdfs = []; // 2026-12-03 试卷资料库：上传的 PDF 自动归档
+  if (!db.labFavs || typeof db.labFavs !== 'object' || Array.isArray(db.labFavs)) db.labFavs = {};  // 2026.10.05 v2.3 模拟实验：每账号独立收藏 {userId:[slug]}
+  if (!db.labRecent || typeof db.labRecent !== 'object' || Array.isArray(db.labRecent)) db.labRecent = {};  // 2026.10.05 v2.3 模拟实验：每账号独立最近打开 {userId:[slug]}
+  if (!db.labGuide || typeof db.labGuide !== 'object' || Array.isArray(db.labGuide)) db.labGuide = {};  // 2026.10.05 v2.3 模拟实验：使用指南关闭状态 {userId:'open'|'closed'}
+  // 2026.10.08「刷新」栏目 v2.0：仅新增两张表（当日卡片 + 归档卡片）；用户侧已读状态存前端 localStorage，不落库
+  if (!Array.isArray(db.refreshCard)) db.refreshCard = [];
+  if (!Array.isArray(db.refreshArchive)) db.refreshArchive = [];
+  if (!db.refreshMeta || typeof db.refreshMeta !== 'object' || Array.isArray(db.refreshMeta)) db.refreshMeta = { lastDate: '', lastStatus: '', lastAt: '', lastMode: '', lastError: '' };
   // 回收站自动清理：超过 30 天的彻底移除
   const cutoff = Date.now() - 30 * 864e5;
   const before = db.trash.length;
   db.trash = db.trash.filter(t => new Date(t.deletedAt || 0).getTime() > cutoff);
   if (db.trash.length !== before) persist();
+  // 2026.10.06 v2.4 变式题 answerKey 语义修复：历史上填空题误把数值答案（如 "24/7"）存进 answerKey，
+  // 导致前端误渲染成 A/B/C/D 空按钮、判定接口按字母比对。迁移：answerKey 仅保留 A-D 单选字母，
+  // 其余移入 exactAnswer（作答时规范化精确比对，不等价再走 AI 判定）。
+  const fixAk = v => {
+    if (!v || !v.answerKey) return false;
+    const ak = String(v.answerKey).trim().toUpperCase();
+    if (/^[A-D]$/.test(ak)) { if (v.answerKey !== ak) { v.answerKey = ak; return true; } return false; }
+    if (!v.exactAnswer) v.exactAnswer = ak;
+    v.answerKey = '';
+    return true;
+  };
+  let migCnt = 0;
+  const walkVs = arr => (arr || []).forEach(q => (q.variants || []).forEach(v => { if (fixAk(v)) migCnt++; }));
+  walkVs(db.questions); walkVs(db.trash);
+  if (migCnt) { console.log('[migrate] answerKey→exactAnswer 修正 ' + migCnt + ' 道变式题'); persist(); }
 }
 let saveTimer = null;
 function save(now) {
@@ -117,6 +178,33 @@ function vlmConfig() {
     thinking: rt.thinking || file.thinking || '' // 'enabled' 强制开深度思考；默认 seed 系列自动关闭以提速
   };
 }
+// ---------- AI 通道错误分类（v3.2 自愈）：限流 / 鉴权 / 超时 / 网络 / 服务端 / 其它 ----------
+// 目的：让上层能区分"通道不可用"与"题目本身出不来"，从而在限流时快速失败、省 token、并把状态暴露给前端。
+function classifyAiError(status, bodyText) {
+  const body = String(bodyText || '');
+  const code = (() => { try { return (JSON.parse(body).error || {}).code || ''; } catch (e) { return ''; } })();
+  const s = Number(status) || 0;
+  // 方舟额度用尽 / 安心体验模式熔断 / TPM 超额：QuotaExceeded、SetLimitExceeded、RateLimitExceeded…
+  if (s === 429 || /SetLimitExceeded|RateLimit|TPM|usage limit|quota|insufficient/i.test(code + ' ' + body))
+    return { kind: 'limit', status: s, retryAfterMs: 60000 };
+  if (s === 401 || s === 403 || /invalid.?api.?key|unauthorized|authentication/i.test(code + ' ' + body))
+    return { kind: 'auth', status: s };
+  if (s >= 500) return { kind: 'server', status: s };
+  return { kind: 'other', status: s };
+}
+function arkError(status, bodyText) {                       // 非 2xx 统一出口（带 kind / retryAfterMs）
+  const c = classifyAiError(status, bodyText);
+  const e = new Error('VLM API ' + status + ': ' + String(bodyText || '').slice(0, 200));
+  e.status = status; e.kind = c.kind;
+  if (c.retryAfterMs) e.retryAfterMs = c.retryAfterMs;
+  return e;
+}
+function arkNetworkError(err) {                             // fetch 失败 / AbortController 超时（没有响应体）
+  const aborted = err && (err.name === 'AbortError' || /abort/i.test(err.message || ''));
+  const e = new Error(aborted ? 'VLM 请求超时（AI 通道无响应）' : 'VLM 网络错误: ' + (err && err.message));
+  e.kind = aborted ? 'timeout' : 'network';
+  return e;
+}
 const OCR_PROMPT = '你是一名初中教辅录入员。请识别图片中题目（含潦草手写、涂改痕迹）的内容，只输出题目文本：题干、选项、已知条件，保持原有编号。数学/物理/化学公式用线性文本表示（如 x^2、√2、1/2、H2O、CO2↑）。若题目含几何图、函数图象、电路图等无法纯文字表达的图形，在文本末尾另起一行输出【含图：一句话描述图形内容】。若图片模糊到完全无法辨认，只输出 [UNREADABLE]。不要输出任何解释、客套话或 markdown 标记。';
 async function callVlmOcr(dataUrl) {
   const cfg = vlmConfig();
@@ -143,12 +231,15 @@ async function callVlmOcr(dataUrl) {
     if (!resp.ok && wantFast && resp.status === 400) resp = await post(baseBody);
     if (!resp.ok) {
       const t = await resp.text().catch(() => '');
-      throw new Error('VLM API ' + resp.status + ': ' + t.slice(0, 200));
+      throw arkError(resp.status, t);
     }
     const j = await resp.json();
     if (j.usage) console.log('[VLM usage]', JSON.stringify(j.usage)); // 红线#12：每次调用打印 token 用量，便于成本核算（不含任何凭证）
     const text = (((j.choices || [])[0] || {}).message || {}).content || '';
     return String(text).trim();
+  } catch (e) {
+    if (e && (e.kind || e.code === 'NO_KEY')) throw e;   // 已分类的错误 / NO_KEY 原样抛出
+    throw arkNetworkError(e);                            // fetch 失败、超时（AbortError）归一
   } finally { clearTimeout(timer); }
 }
 // 文本对话（L4 AI 生成解析用）：与 OCR 同一通道，seed 系列关思考提速
@@ -173,14 +264,17 @@ async function callVlmText(prompt, maxTok) {
     if (!resp.ok && wantFast && resp.status === 400) resp = await post(baseBody);
     if (!resp.ok) {
       const t = await resp.text().catch(() => '');
-      throw new Error('VLM API ' + resp.status + ': ' + t.slice(0, 200));
+      throw arkError(resp.status, t);
     }
     const j = await resp.json();
     return String((((j.choices || [])[0] || {}).message || {}).content || '').trim();
+  } catch (e) {
+    if (e && (e.kind || e.code === 'NO_KEY')) throw e;   // 已分类的错误 / NO_KEY 原样抛出
+    throw arkNetworkError(e);                            // fetch 失败、超时（AbortError）归一
   } finally { clearTimeout(timer); }
 }
 
-// ---------- 作文评审 / 相似题生成（豆包 AI 长文本输出 + 可选多图，超时放宽到 180s） ----------
+// ---------- 作文评审 / 相似题生成（WorkBuddy AI 长文本输出 + 可选多图，超时放宽到 180s） ----------
 async function callVlmEssay(prompt, images, maxTok, timeoutMs) {
   const cfg = vlmConfig();
   if (!cfg.apiKey) { const e = new Error('NO_KEY'); e.code = 'NO_KEY'; throw e; }
@@ -201,11 +295,14 @@ async function callVlmEssay(prompt, images, maxTok, timeoutMs) {
     if (!resp.ok && wantFast && resp.status === 400) resp = await post(baseBody);
     if (!resp.ok) {
       const t = await resp.text().catch(() => '');
-      throw new Error('VLM API ' + resp.status + ': ' + t.slice(0, 200));
+      throw arkError(resp.status, t);
     }
     const j = await resp.json();
     if (j.usage) console.log('[VLM usage]', JSON.stringify(j.usage));
     return String((((j.choices || [])[0] || {}).message || {}).content || '').trim();
+  } catch (e) {
+    if (e && (e.kind || e.code === 'NO_KEY')) throw e;   // 已分类的错误 / NO_KEY 原样抛出
+    throw arkNetworkError(e);                            // fetch 失败、超时（AbortError）归一
   } finally { clearTimeout(timer); }
 }
 // AI 输出 JSON 的稳健解析：剥 markdown 代码块，截取首个 {/[ 到最后 }/]；
@@ -242,6 +339,19 @@ function parseAiJson(text) {
     try { return JSON.parse(sanitizeJsonText(cand)); } catch (e) {}
   }
   return null;
+}
+
+// 2026.10.06 v2.4 填空题精确比对键：全角→半角、去空白、小写化；分数 a/b 与小数按数值等价。
+// 返回 "n:数值"（可比较数值）或 "s:字符串"（只能字符串全等）。
+function ansKey(s) {
+  let t = String(s || '').trim().toLowerCase()
+    .replace(/[\uFF01-\uFF5E]/g, ch => String.fromCharCode(ch.charCodeAt(0) - 0xFEE0))
+    .replace(/。|，/g, m => m === '，' ? ',' : '')
+    .replace(/[\s　]+/g, '');
+  const m = t.match(/^(-?\d+(?:\.\d+)?)\/(-?\d+(?:\.\d+)?)$/);
+  if (m && +m[2] !== 0) return 'n:' + ((+m[1]) / (+m[2])).toFixed(6);
+  if (/^-?\d+(?:\.\d+)?$/.test(t)) return 'n:' + (+t).toFixed(6);
+  return 's:' + t;
 }
 
 // ==================== BUG-1/3：术语清洗 + 学科出题模板 + 图形校验（v2.2） ====================
@@ -297,43 +407,239 @@ function validFigure(fig) {
   if (fig.type === 'device' || fig.type === 'lever') return Array.isArray(fig.elements) && fig.elements.length > 0;
   return false;
 }
-// ④ 出题自检关卡（v3 加强版）：术语清洁 + 图一致性 + 完整性/语言/学科/可作答性校验
-// 任一不通过 → 拦截并重新生成（最多 3 次，由降级链保证）
-const CN_ONLY_SUBJECTS = ['语文', '历史', '道德与法治', '道法', '地理', '生物'];
-function validateVariant(v, subject) {
+// ④b 图形几何质检（v3.3）：不拦截出题，只产出提示数组（写入 figWarn 随题下发，前端据此显示"图形可能有误"标识）。
+//     检查项：坐标越界 / 标签过长 / 几何顶点过近 / 电路元件过近·悬空 / 导线断头 / 电路 label 估算重叠
+function figGeoCheck(fig) {
   const errs = [];
+  if (!fig || typeof fig !== 'object') return errs;
+  const pts = [];   // 所有坐标点 [x,y]
+  const texts = []; // 所有 label/text 字符串
+  const COORD_KEYS = new Set(['vertices', 'center', 'vertex', 'from', 'to']);
+  (function walk(o, key) {
+    if (o == null) return;
+    if (Array.isArray(o)) {
+      if (o.length >= 2 && typeof o[0] === 'number' && typeof o[1] === 'number'
+          && (COORD_KEYS.has(key) || key === 'wires' || key === 'points' || key === 'plots')) {
+        // wires 是扁平四元组 [x1,y1,x2,y2]；points/plots 元素是 [x,y] 对，在递归中成对进入
+        if (key === 'wires' && o.length === 4) { pts.push([o[0], o[1]], [o[2], o[3]]); return; }
+        if (o.length === 2) { pts.push([o[0], o[1]]); return; }
+      }
+      o.forEach(v => walk(v, key));
+      return;
+    }
+    if (typeof o === 'object') {
+      if (typeof o.x === 'number' && typeof o.y === 'number') pts.push([o.x, o.y]);
+      for (const k of Object.keys(o)) {
+        if ((k === 'label' || k === 'text' || k === 'centerLabel' || k === 'bodyLabel') && typeof o[k] === 'string' && o[k]) texts.push(o[k]);
+        // vertices 是 {字母:[x,y]} 映射，其值直接按坐标对采集（字母键名不应丢坐标语义）
+        if (key === 'vertices' && Array.isArray(o[k]) && o[k].length >= 2 && typeof o[k][0] === 'number' && typeof o[k][1] === 'number') { pts.push([o[k][0], o[k][1]]); continue; }
+        walk(o[k], k);
+      }
+    }
+  })(fig, '');
+  // 1) 坐标越界（允许少量余量，超出才报）
+  for (const [x, y] of pts) {
+    if (x < 10 || x > 290 || y < 5 || y > 230) { errs.push('坐标越界(' + Math.round(x) + ',' + Math.round(y) + ')'); break; }
+  }
+  // 2) 标签过长
+  const long = texts.filter(t => t.length > 10);
+  if (long.length) errs.push('标签过长:「' + long[0].slice(0, 6) + '…」等' + long.length + '处');
+  const dist = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
+  // 3) 几何顶点过近
+  if (['triangle', 'quad', 'polygon'].includes(fig.type) && fig.vertices) {
+    const vs = Object.values(fig.vertices).filter(v => Array.isArray(v) && v.length >= 2);
+    for (let i = 0; i < vs.length; i++) for (let j = i + 1; j < vs.length; j++) {
+      if (dist(vs[i], vs[j]) < 28) { errs.push('顶点过近(' + Math.round(dist(vs[i], vs[j])) + 'px)'); i = vs.length; break; }
+    }
+  }
+  // 4) 电路专项检查
+  if (fig.type === 'circuit' && Array.isArray(fig.components)) {
+    const cs = fig.components.filter(c => typeof c.x === 'number' && typeof c.y === 'number');
+    const ws = (Array.isArray(fig.wires) ? fig.wires : []).filter(w => Array.isArray(w) && w.length === 4);
+    const wEnds = [];
+    ws.forEach(w => wEnds.push([w[0], w[1]], [w[2], w[3]]));
+    // 元件过近
+    for (let i = 0; i < cs.length; i++) for (let j = i + 1; j < cs.length; j++) {
+      if (Math.hypot(cs[i].x - cs[j].x, cs[i].y - cs[j].y) < 45) { errs.push('元件过近(' + (cs[i].kind || '') + '~' + (cs[j].kind || '') + ')'); i = cs.length; break; }
+    }
+    // 元件悬空：元件端子（中心 ±22 沿 dir）附近 26px 内没有任何 wire 端点
+    const terminals = c => c.dir === 'v' ? [[c.x, c.y - 22], [c.x, c.y + 22]] : [[c.x - 22, c.y], [c.x + 22, c.y]];
+    for (const c of cs) {
+      const ts = terminals(c);
+      const connected = ts.some(t => wEnds.some(e => dist(t, e) <= 26));
+      if (!connected && wEnds.length) { errs.push('元件悬空:' + (c.kind || '?') + '(' + Math.round(c.x) + ',' + Math.round(c.y) + ')'); break; }
+    }
+    // 导线断头：wire 端点附近 26px 内既无元件端子也无其他 wire 端点
+    const allTerms = cs.flatMap(terminals);
+    for (const e of wEnds) {
+      const nearTerm = allTerms.some(t => dist(t, e) <= 26);
+      const nearOther = wEnds.some(o => o !== e && dist(o, e) <= 8);
+      if (!nearTerm && !nearOther) { errs.push('导线断头(' + Math.round(e[0]) + ',' + Math.round(e[1]) + ')'); break; }
+    }
+    // 5) label 估算重叠（估算宽：CJK 11px / ASCII 6px，高 13；元件包围盒 ±20×±12）
+    const estW = t => { let w = 0; for (const ch of String(t)) w += /[⺀-鿿豈-﫿＀-￯]/.test(ch) ? 11 : 6; return Math.max(w, 8); };
+    const boxes = cs.map((c, i) => {
+      const ly = c.dir === 'v' ? c.y + 15 : c.y + 26; // 与前端默认偏移一致的估算位
+      const w = estW(c.label || ''), h = 13;
+      return { i, x1: c.x - w / 2, y1: ly - h / 2, x2: c.x + w / 2, y2: ly + h / 2, has: !!c.label };
+    });
+    const compBox = cs.map(c => ({ x1: c.x - 20, y1: c.y - 12, x2: c.x + 20, y2: c.y + 12 }));
+    const hit = (a, b) => a.x1 < b.x2 && a.x2 > b.x1 && a.y1 < b.y2 && a.y2 > b.y1;
+    let overlap = false;
+    for (const b of boxes) {
+      if (!b.has) continue;
+      // label 压到别的元件，或与别的 label 相撞（压自身元件由渲染端避让，不算）
+      if (compBox.some((cb, j) => j !== b.i && hit(b, cb))) { overlap = true; break; }
+      if (boxes.some(o => o !== b && o.has && hit(b, o))) { overlap = true; break; }
+    }
+    if (overlap) errs.push('标签可能重叠(估算)');
+  }
+  return errs.slice(0, 5);
+}
+const CN_ONLY_SUBJECTS = ['语文', '历史', '道德与法治', '道法', '地理', '生物'];
+// ④ 出题自检关卡 v5.0（分级放行）：返回 {hard:[], soft:[]}
+//     hard = 题目本体残缺/不可作答 → 必须丢弃（配 repairCandidate 抢救机会）
+//     soft = 图形辅助信息瑕疵 → 放行并写入 figWarn；高危矛盾自动弃图转文字版（绝不丢题）
+//     目标：优先保证出满 count 道题，同时绝不让错误图形误导学生。
+function validateVariantGraded(v, subject) {
+  const hard = [], soft = [];
   const c = (v.content || '').trim();
   // ① 最小长度：题干低于 15 字视为残缺
-  if (!c || c.length < 15) errs.push('题干过短/残缺');
+  if (!c || c.length < 15) hard.push('题干过短/残缺');
   // ② 残缺 token（LaTeX 转义事故特征串）
   const bad = c.match(BROKEN_RE);
-  if (bad) errs.push('残缺token:' + bad.join(','));
+  if (bad) hard.push('残缺token:' + bad.join(','));
   // ③ 题号碎片：形如 "2.XXX" "（3）XXX" 去掉编号后无实质内容
   const mNum = c.match(/^\s*[（(]?\d{1,2}[.、．)）]\s*/);
-  if (mNum && c.slice(mNum[0].length).trim().length < 10) errs.push('疑似题号碎片(只有编号没有题目)');
+  if (mNum && c.slice(mNum[0].length).trim().length < 10) hard.push('疑似题号碎片(只有编号没有题目)');
   // ④ 截断检测：以 ... / … 结尾，或括号明显不配对
-  if (/\.\.\.\s*$|…\s*$/.test(c)) errs.push('题干疑似被截断(省略号结尾)');
+  if (/\.\.\.\s*$|…\s*$/.test(c)) hard.push('题干疑似被截断(省略号结尾)');
   const open = (c.match(/[（(【]/g) || []).length, close = (c.match(/[）)】]/g) || []).length;
-  if (open !== close) errs.push('括号不配对(疑似截断)');
+  if (open !== close) hard.push('括号不配对(疑似截断)');
   // ⑤ 可作答性：不得含"略/见原文/同上"类残缺指代
-  if (/材料略|内容略|（略）|\(略\)|见原文|见上图原文|同上题|同上一题/.test(c)) errs.push('含"略/见原文/同上"，不可独立作答');
+  if (/材料略|内容略|（略）|\(略\)|见原文|见上图原文|同上题|同上一题/.test(c)) hard.push('含"略/见原文/同上"，不可独立作答');
   // ⑥ 语言一致性：中文学科题干不得混入孤立英文片段（3 个及以上连续英文单词）
-  if (CN_ONLY_SUBJECTS.includes(subject) && /[A-Za-z]{2,}(?:\s+[A-Za-z]{2,}){2,}/.test(c)) errs.push('中文学科题干混入英文片段');
+  if (CN_ONLY_SUBJECTS.includes(subject) && /[A-Za-z]{2,}(?:\s+[A-Za-z]{2,}){2,}/.test(c)) hard.push('中文学科题干混入英文片段');
   // ⑦ 学科一致性：英语学科题干必须含英文内容（词汇默写/翻译类指令性题干除外，如"根据中文提示写出英文…"）
-  if (subject === '英语' && !/[A-Za-z]{3,}/.test(c) && !/英文|英语|翻译|写出|默写|单词|短语/.test(c)) errs.push('英语学科题干不含英文');
+  if (subject === '英语' && !/[A-Za-z]{3,}/.test(c) && !/英文|英语|翻译|写出|默写|单词|短语/.test(c)) hard.push('英语学科题干不含英文');
   // ⑧ 选择题选项齐全：答案为 A-D 时题干必须含四个选项标记
   if (/^[A-D]$/.test(v.answerKey || '')) {
     const hasAll = ['A', 'B', 'C', 'D'].every(L => new RegExp('[\\s（(．.。,，]?' + L + '[.、．)）\\s]').test(c) || c.includes(L + '.') || c.includes(L + '．'));
-    if (!hasAll) errs.push('选择题选项不齐全');
+    if (!hasAll) hard.push('选择题选项不齐全');
+  }
+  // ⑧b 选择题选项内容硬校验：四个选项标记齐全、顺序 A→B→C→D、每项内容非空且非占位符
+  if (!hard.length && /^[A-D]$/.test(v.answerKey || '')) {
+    const marks = [];
+    for (const L of ['A', 'B', 'C', 'D']) {
+      const re = new RegExp('(?:^|[\\s（(．。,)）>，,])' + L + '[.、．)）][ \\t]*', 'g');
+      const mm = re.exec(c);
+      if (!mm) { hard.push('选择题缺少选项 ' + L + '（或选项无内容）'); continue; }
+      marks.push({ L, start: mm.index, bodyAt: mm.index + mm[0].length });
+    }
+    if (!hard.length) {
+      // 选项标记在题干中的位置必须严格递增（A→B→C→D），否则视为顺序混乱/误匹配
+      let inOrder = true;
+      for (let i = 1; i < marks.length; i++) if (marks[i].start <= marks[i - 1].start) inOrder = false;
+      if (marks.length !== 4 || !inOrder) hard.push('选择题选项顺序/数量异常:' + marks.map(m => m.L).join(''));
+      let totalOpt = 0;
+      for (let i = 0; i < marks.length; i++) {
+        const end = i + 1 < marks.length ? marks[i + 1].start : c.length;
+        const seg = c.slice(marks[i].bodyAt, end).replace(/\s+/g, ' ').trim();
+        if (seg.length < 1) { hard.push('选择题选项 ' + marks[i].L + ' 内容为空'); continue; }
+        if (/^(\.\.\.|…|\{\s*\}|（\s*）|\(\s*\))$/.test(seg)) hard.push('选择题选项 ' + marks[i].L + ' 为占位符');
+        totalOpt += seg.replace(/\s+/g, '').length;
+      }
+      if (marks.length === 4 && totalOpt < 8) hard.push('选择题选项内容过短(疑似只有字母)');
+    }
   }
   // ⑨ 图一致性：题干出现图引用词时必须有有效图形；图中顶点字母必须出现在题干中
+  //    v5.0：有"如图"但图形缺失/非法时，若有干净 textAlt 则自动弃图转文字版（soft，不丢题）；否则交 repair 补
   const hasRef = FIG_REF_RE.test(c);
-  if (hasRef && !validFigure(v.figure)) errs.push('有"如图"但无有效图形');
+  const ta = String(v.textAlt || '').trim();
+  const taClean = ta && ta.length >= 15 && !FIG_REF_RE.test(ta);
+  if (hasRef && !validFigure(v.figure)) {
+    if (taClean) { v.figure = null; soft.push('原配图缺失，已自动转为文字自描述版（题干仍可独立作答）'); }
+    else hard.push('有"如图"但无有效图形且无可用文字版');
+  }
   if (validFigure(v.figure) && figLabels(v.figure).length) {
     const missing = figLabels(v.figure).filter(l => !c.includes(l));
-    if (missing.length) errs.push('图字母与题干不一致:' + missing.join(','));
+    if (missing.length) soft.push('图字母与题干不一致:' + missing.join(','));
   }
-  return errs;
+  // ⑩ v5.0 几何标注一致性：**高危项自动弃图转文字版**（图会直接误导学生做题，比没图更糟），
+  //    其余标为 soft 警告放行。只有题干与解析皆空才归 hard。
+  if (validFigure(v.figure) && ['triangle', 'quad', 'polygon'].includes(v.figure.type)) {
+    const geoText = (c + ' ' + (v.textAlt || '')).replace(/＝/g, '=').replace(/（/g, '(').replace(/）/g, ')');
+    const killFig = [];   // 收集高危矛盾 → 统一弃图
+    const claimed90 = [];
+    let mm;
+    const re3 = /∠\s*[A-Z]\s*([A-Z])\s*[A-Z]\s*=\s*90\s*(?:°|度)/g;
+    while ((mm = re3.exec(geoText))) claimed90.push(mm[1]);
+    const re1 = /∠\s*([A-Z])\s*=\s*90\s*(?:°|度)/g;
+    while ((mm = re1.exec(geoText))) claimed90.push(mm[1]);
+    if (claimed90.length) {
+      const ra = (Array.isArray(v.figure.right_angle) ? v.figure.right_angle : []).map(x => String(x).trim().toUpperCase());
+      const av = v.figure.angle_values || {};
+      const marked = x => ra.includes(x) || Number(av[x]) === 90;
+      const miss = [...new Set(claimed90)].filter(x => !marked(x));
+      if (miss.length) killFig.push('直角符号未标在题干指明的顶点:' + miss.join(','));
+    }
+    // angle_values 与题干角度数值矛盾（例：题干 ∠A=40°，图上 A 处却标 50°）
+    const av2 = v.figure.angle_values || {};
+    const reVal = /∠\s*([A-Z])(?:\s*([A-Z])\s*([A-Z]))?\s*=\s*(\d{1,3})\s*(?:°|度)/g;
+    while ((mm = reVal.exec(geoText))) {
+      const vert = mm[2] ? mm[2] : mm[1], val = +mm[4];
+      if (vert && av2[vert] !== undefined && Number(av2[vert]) !== val) { killFig.push('图中角度数值与题干矛盾:∠' + vert + ' 题干' + val + '°/图' + av2[vert] + '°'); break; }
+    }
+    // 编号角数值矛盾（题干 ∠3=25° 但图上标 40°）——同样高危
+    const anRe0 = /∠\s*(\d)\s*(?:=\s*(\d{1,3})\s*(?:°|度))?/g;
+    const anClaims0 = {};
+    while ((mm = anRe0.exec(geoText))) { const n = +mm[1]; if (mm[2]) anClaims0[n] = +mm[2]; else if (!(n in anClaims0)) anClaims0[n] = null; }
+    (Array.isArray(v.figure.angle_nums) ? v.figure.angle_nums : []).forEach(e => {
+      const n = +e.num;
+      if (anClaims0[n] != null && e.value != null && +e.value !== anClaims0[n]) killFig.push('编号角数值与题干矛盾:∠' + n + ' 题干' + anClaims0[n] + '°/图' + e.value + '°');
+    });
+    if (killFig.length) {
+      // 有干净的文字版就直接转文字版；没有则弃图但保留题干文字（题干本身通常仍可作答）
+      v.figure = null;
+      soft.push(killFig.slice(0, 2).join('；') + (taClean ? '' : '（已去掉可能误导的配图，请以题干文字为准）'));
+    } else {
+      // 等边完备性：题干写明的等边（AB=AC）必须进 equal_marks，或图中边长差 <3% —— soft（图上可目测）
+      const eqRe = /\b([A-Z]{2})\s*=\s*([A-Z]{2})\b/g;
+      const eqClaims = [];
+      while ((mm = eqRe.exec(geoText))) { if (mm[1] !== mm[2]) eqClaims.push([mm[1], mm[2]]); }
+      if (eqClaims.length) {
+        const em = Array.isArray(v.figure.equal_marks) ? v.figure.equal_marks : [];
+        const markedPairs = new Set();
+        em.forEach(e => (Array.isArray(e.sides) ? e.sides : []).forEach(s => { if (Array.isArray(s) && s.length === 2) markedPairs.add((String(s[0]) + String(s[1])).split('').sort().join('')); }));
+        const vts = v.figure.vertices || {};
+        const sideLen = s => { const a = vts[s[0]], b = vts[s[1]]; return (Array.isArray(a) && Array.isArray(b)) ? Math.hypot(a[0] - b[0], a[1] - b[1]) : NaN; };
+        const eqMiss = [];
+        for (const [s1, s2] of eqClaims) {
+          if (!(vts[s1[0]] && vts[s1[1]] && vts[s2[0]] && vts[s2[1]])) continue;
+          if (markedPairs.has(s1.split('').sort().join('')) && markedPairs.has(s2.split('').sort().join(''))) continue;
+          const l1 = sideLen(s1), l2 = sideLen(s2);
+          if (!isNaN(l1) && !isNaN(l2) && Math.abs(l1 - l2) / Math.max(l1, l2, 1) < 0.03) continue;
+          eqMiss.push(s1 + '=' + s2);
+        }
+        if (eqMiss.length) soft.push('等边未在图中标注:' + eqMiss.slice(0, 3).join(','));
+      }
+      // 编号角完备性：题干出现的编号角必须在 figure.angle_nums 中标注 —— soft
+      const anClaims = anClaims0;
+      const claimedNums = Object.keys(anClaims).map(Number);
+      if (claimedNums.length) {
+        const an = Array.isArray(v.figure.angle_nums) ? v.figure.angle_nums : [];
+        const anMiss = claimedNums.filter(n => !an.some(e => +e.num === n));
+        if (anMiss.length) soft.push('编号角未在图中标注:' + anMiss.map(n => '∠' + n).join(','));
+      }
+    }
+  }
+  return { hard, soft };
+}
+// 兼容 wrapper：保留原validateVariant 签名与返回形态（hard.concat(soft)），
+// 现有 tools/test_validate_variants.js 等测试与既有调用零改动继续可用。
+function validateVariant(v, subject) {
+  const g = validateVariantGraded(v, subject);
+  return g.hard.concat(g.soft);
 }
 function figLabels(fig) {
   if (!fig) return [];
@@ -374,17 +680,22 @@ const SUBJ_GEN = {
 // 图形 JSON 输出格式说明（注入出题 prompt）
 const FIG_SPEC_DOC = `若题目必须配图（题干出现"如图"），同时输出 "figure" 字段（JSON 对象，坐标用 0-300 宽、0-240 高的画布坐标，y 向下），支持的 type：
 - triangle/polygon: {"type":"triangle","vertices":{"A":[x,y],"B":[x,y],"C":[x,y]},"segments":[["A","B"],["B","C"],["C","A"]],"equal_marks":[{"sides":[["A","B"],["A","C"]],"count":1}],"right_angle":["B"],"angle_values":{"A":40},"points_on":[{"name":"D","on":["B","C"],"pos":"mid"}],"aux_segments":[["A","D"]]}
+- 【直角与角度标注铁律】right_angle 数组里的顶点必须恰好是题干中写明 90° 的角的顶点——三字母角 ∠ACB=90° 的顶点是中间字母 C，right_angle 必须写 ["C"]，绝不允许标到其他顶点；angle_values 里的顶点字母与度数必须与题干文字完全一致，禁止在图中标出题干没有或与题干矛盾的数值。
 - quad: 同 triangle，vertices 四个顶点
 - circle: {"type":"circle","center":[150,120],"r":70,"points":[{"label":"A","deg":30}],"centerLabel":"O","segments":[["O","A"]]}
 - coord: {"type":"coord","xLabel":"x","yLabel":"y","plots":[{"kind":"line","points":[[x1,y1],[x2,y2]],"label":"l"}或{"kind":"parabola","vertex":[h,k],"a":1,"label":"y=...","xRange":[a,b]}或{"kind":"points","points":[[x,y],...]}]}
 - numberline: {"type":"numberline","min":-3,"max":5,"points":[{"v":2,"label":"A"}]}
-- circuit: {"type":"circuit","wires":[[x1,y1,x2,y2],...],"components":[{"kind":"battery|switch|resistor|bulb|ammeter|voltmeter","x":0,"y":0,"dir":"h|v","label":"R₁=10Ω"}]}
+- circuit: {"type":"circuit","wires":[[x1,y1,x2,y2],...],"components":[{"kind":"battery|switch|resistor|bulb|ammeter|voltmeter","x":0,"y":0,"dir":"h|v","label":"R₁=10Ω","cells":2}],"notes":[{"x":0,"y":0,"text":"2节干电池"}]}（cells 仅 battery 可选，表示多节电池串联；notes 为外置文字标注）
 - force: {"type":"force","body":{"x":150,"y":120},"forces":[{"deg":0,"label":"F=5N","len":70}],"bodyLabel":"小车"}
 - light: {"type":"light","elements":[{"kind":"mirror|lens|normal","x":0,"y":0,"dir":"v|h","label":""}],"rays":[{"points":[[x,y],...],"arrow":true,"label":"入射光线"}]}
 - lever: {"type":"lever","elements":[{"kind":"beam|fulcrum|weight|pulley|incline","x":0,"y":0,"w":0,"h":0,"label":""}],"notes":[{"x":0,"y":0,"text":"F"}]}
 - stats: {"type":"stats","chart":"bar|line|pie","data":[{"label":"一月","v":12}],"title":"","unit":""}
 - timeline: {"type":"timeline","events":[{"x":40,"label":"1840","note":"鸦片战争"}]}
 - device: {"type":"device","elements":[{"kind":"box|ellipse|flask|tube","x":0,"y":0,"w":60,"h":40,"label":"试管"}],"leaders":[{"from":[x,y],"to":[x,y],"label":"细胞核"}]}
+- 【标签长度铁律】任何 label 不得超过 8 个字符。电路元件 label 只写参数值（如 "R₁=10Ω"、"3V"、"L"），禁止写 "电源(2节干电池)" 这类长描述；需要说明的文字一律放进 notes: [{"x":..,"y":..,"text":".."}] 外置标注（text 也不宜超过 12 字）。
+- 【坐标安全区】所有顶点/元件/文字坐标必须落在 x∈[25,275]、y∈[20,215] 内，给标签外移留出余量；电路元件中心两两间距不得小于 55，几何图形顶点两两间距不得小于 30。
+- 【电路连接铁律】每根 wire 的端点必须落在某个元件端子或另一根 wire 端点附近（±15 以内）；每个元件必须接入电路（其 x,y 附近 ±20 内必须有 wire 端点），禁止元件悬空、禁止导线断头；多节电池用 "cells":2 表示，不要写进 label。
+- 【几何条件完备铁律】题干中每一个显式条件都必须在图中体现：写明 90° 的角必须进 right_angle；写明度数的角必须进 angle_values；写明的等边（如 AB=AC）必须进 equal_marks；编号角（∠1、∠3 等）必须进 angle_nums: [{"at":"顶点字母","num":3,"value":25}]（value 为度数，未知则省略 value）。任何一条条件画不出来，就禁止输出 figure、题干禁止出现"如图"，改用 textAlt 文字自描述版——宁可不配图，绝不出错图。
 若无法输出符合上述格式的图形，禁止在题干写"如图"，必须把图形承载的全部条件用文字完整写出（自描述版）。`;
 
 // ---------- 作文评分标准（三档可切换；维度满分按百分制口径，前端同步一份镜像用于本地折算与等级映射） ----------
@@ -489,12 +800,24 @@ async function callVlmAsr(b64) {
     if (!resp.ok && wantFast && resp.status === 400) resp = await post(baseBody);
     if (!resp.ok) {
       const t = await resp.text().catch(() => '');
-      throw new Error('VLM API ' + resp.status + ': ' + t.slice(0, 200));
+      throw arkError(resp.status, t);
     }
     const j = await resp.json();
     return String((((j.choices || [])[0] || {}).message || {}).content || '').trim();
+  } catch (e) {
+    if (e && (e.kind || e.code === 'NO_KEY')) throw e;   // 已分类的错误 / NO_KEY 原样抛出
+    throw arkNetworkError(e);                            // fetch 失败、超时（AbortError）归一
   } finally { clearTimeout(timer); }
 }
+
+// ---------- 「刷新」栏目（v2.0 精简版）----------
+// 与错题模块完全解耦：只读 refresh_*.json 配置 + 抓取信源，写 db.refreshCard/refreshArchive。
+// AI 改写复用现有 VLM 通道（callVlmEssay）；通道不可用（429/无 Key）时自动降级为素材卡，绝不报错阻断。
+const refresh = createRefresh({
+  getDb: () => db,
+  save,
+  callAI: (prompt, images, maxTok, timeoutMs) => callVlmEssay(prompt, images, maxTok, timeoutMs)
+});
 
 const routes = {
   'POST /api/login': async (req, res, b) => {
@@ -502,6 +825,9 @@ const routes = {
     if (!u) return send(res, 401, { error: '账号或密码不正确' });
     const token = uid();
     sessions.set(token, u.id); persistSessions();
+    // v5.0 刷新钩子：09:00 后首次登录时，若当日尚未刷新则立即触发（补偿机制）。
+    //   幂等在 refresh.ensureCycle 内：任一账号触发成功后，其余账号当天不再触发（内容是全局的）。
+    try { const r = refresh.ensureDaily({}); if (r.promise) r.promise.catch(() => {}); } catch (e) {}
     send(res, 200, { token, user: { id: u.id, username: u.username, name: u.name, role: u.role, grade: u.grade, school: u.school } });
   },
   'POST /api/logout': async (req, res) => {
@@ -563,7 +889,7 @@ const routes = {
       send(res, 200, { ok: false, error: String(e.message || e).slice(0, 300) });
     }
   },
-  // L4：豆包 AI 生成题目详细解析（v3 N4：学科结构化答案模板 + 反向验证 + 置信度标注 + 非空/栏目硬校验 + 保存回读）
+  // L4：WorkBuddy AI 生成题目详细解析（v3 N4：学科结构化答案模板 + 反向验证 + 置信度标注 + 非空/栏目硬校验 + 保存回读）
   'POST /api/explain': async (req, res, b, q, user) => {
     const item = db.questions.find(x => x.id === String(b.id || '') && (x.userId === user.id || user.role === 'admin'));
     if (!item) return send(res, 404, { error: '题目不存在' });
@@ -695,6 +1021,7 @@ const routes = {
         errorCause: it.errorCause || '', difficulty: Math.min(5, Math.max(1, +it.difficulty || 3)),
         isFalse: !!it.isFalse, hasFigure: !!it.hasFigure, figureDesc: String(it.figureDesc || '').slice(0, 1000),
         images: Array.isArray(it.images) ? it.images.slice(0, 4) : [],
+        figureImg: typeof it.figureImg === 'string' ? it.figureImg : '',
         source: it.source || '手动', exam: String(it.exam || '').slice(0, 100),
         points: +it.points || 5,
         wrongCount: 1, mastery: 20, status: 'active', history: [{ date: today(), result: 'wrong' }],
@@ -728,6 +1055,7 @@ const routes = {
     if (b.difficulty !== undefined) item.difficulty = Math.min(5, Math.max(1, +b.difficulty || 3));
     if (b.points !== undefined) item.points = +b.points || 5;
     if (b.images !== undefined) item.images = Array.isArray(b.images) ? b.images.slice(0, 4) : [];
+    if (b.figureImg !== undefined) item.figureImg = typeof b.figureImg === 'string' ? b.figureImg : '';
     // 改派归属学生：仅家长(admin)可把题目改派给其他账号（用于归位历史错挂到家长名下的题）
     if (b.userId !== undefined && user.role === 'admin') {
       const t = db.users.find(u => u.id === String(b.userId));
@@ -1017,6 +1345,15 @@ const routes = {
   'POST /api/variants': async (req, res, b, q, user) => {
     const item = db.questions.find(x => x.id === String(b.id || '') && (x.userId === user.id || user.role === 'admin'));
     if (!item) return send(res, 404, { error: '题目不存在' });
+    // v3.2 自愈：AI 通道正处于限流/熔断窗口时，一次 AI 都不调，直接快速失败（省 token；额度恢复后本接口自动可用）
+    const _h = refresh.aiHealth && refresh.aiHealth();
+    if (_h && _h.kind === 'limit' && Date.now() < (_h.until || 0)) {
+      const ms = Math.min(60000, _h.until - Date.now());
+      return send(res, 200, {
+        ok: false, failKind: 'limit', retryAfterMs: ms,
+        error: 'AI 通道正在限流（额度或 TPM 超额），约 ' + Math.ceil(ms / 1000) + ' 秒后自动恢复，请稍等或点「重试」再来一次。'
+      });
+    }
     const owner = db.users.find(u => u.id === item.userId) || user;
     const isSci = ['数学', '物理', '化学', '生物'].includes(item.subject);
     const count = Math.min(3, Math.max(1, +b.count || 3));
@@ -1029,34 +1366,114 @@ const routes = {
       : Array.from({ length: count }, (_, i) => LEVELS[(startLv + i) % 3]);
     const prevFps = (item.variantHistory || []).slice(-24);
     const subj = SUBJ_GEN[item.subject] || SUBJ_GEN['数学'];
-    // 原题是否含图：含图题的变式必须保留图形，不能降级成纯文字题（用户诉求：优选同类带图题）
-    const hasFigOrigin = !!(item.hasFigure || (Array.isArray(item.images) && item.images.length));
     // —— 出题 prompt 构造（mode: full=完整要求含图形 / simple=降低图形复杂度 / notext=文字自描述版 / basic=同考点基础题兜底）——
-    function buildPrompt(mode, need) {
+    // plan：buildPlan 先行产出的命题规划（v3.1 两段式；为 null 时退化为单段式，不阻断）
+    function buildPrompt(mode, need, plan) {
       const lvNeed = lvSpec.slice(0, need);
-      const head = '你是一位初中' + item.subject + '命题老师。请根据下面这道错题，出 ' + need + ' 道考查同一知识点【' + item.knowledgePoint + '】的仿真练习题，供' + (owner.grade || '初中') + '学生巩固使用。\n'
-        + '原题（' + item.qtype + '，难度' + item.difficulty + '/5，错因：' + (item.errorCause || '未标注') + '）：' + (item.content || '（见图形描述）') + (item.figureDesc ? '\n原题图形描述：' + item.figureDesc : '') + '\n';
+      let head = '你是一位初中' + item.subject + '命题老师。请根据下面这道错题，出 ' + need + ' 道考查同一知识点【' + item.knowledgePoint + '】的仿真练习题，供' + (owner.grade || '初中') + '学生巩固使用。\n'
+        + '原题（' + item.qtype + '，难度' + item.difficulty + '/5，错因：' + (item.errorCause || '未标注') + '）：' + (item.content || '（见图形描述）') + (item.figureDesc ? '\n原题图形描述：' + item.figureDesc : '')
+        + (item.figureImg ? '\n（原题含学生拍摄的配图，说明它依赖图形理解）' : '') + '\n';
+      if (plan) head += '命题规划（由教研组审定，必须严格按此执行：每题的考点切入角度与数据/情境设定不得更改）：' + JSON.stringify(plan) + '\n';
       const rules = [];
+      rules.push('【数量硬约束】本次必须输出恰好 ' + need + ' 道题，即 ' + need + ' 个 JSON 对象，一个都不能少；缺一道即算整轮失败。哪怕某道题要简化，也必须把 ' + need + ' 道全部输出。');
       rules.push('难度梯度依次为：' + lvNeed.join('、') + '（基础巩固=同模型换数据/换情境；变式提升=增加一个中间步骤；综合拓展=与相邻知识点小综合）。');
       rules.push('题型与原题一致（' + item.qtype + '），考点一致，但数据或情境必须翻新，不得照搬原题；题目必须完整可作答（选择题含 A/B/C/D 四个选项且只有一个正确项），答案唯一可验证，理科解析须有完整步骤与最终答案。');
+      rules.push('选择题硬性要求：content 必须完整包含题干和 A/B/C/D 四个选项的【文字内容】，格式为"题干…… A. 选项一 B. 选项二 C. 选项三 D. 选项四"；禁止只给选项字母不给内容，禁止任何选项留空；answerKey 只能是单个大写字母 A/B/C/D，且必须有且仅有一个正确项。');
+      rules.push('【每一道题都必须字段完整】无论第几道题，都必须同时给出 content / answerKey / answer / echo 四个字段，绝不允许把后续题目简写成省略号或只给 content。');
       rules.push('学科专项要求：' + subj.extra);
       if (isSci) rules.push('复杂公式用 LaTeX 行内格式 \\( \\)；解析给出完整解题步骤与最终答案，不能只给结果。');
+      if (isSci) rules.push('交卷前必须自行验算一遍：数值计算、单位、最终答案与题目条件全部核对无误；几何配图时直角符号必须标在题干写明 90° 的角的顶点（三字母角 ∠ACB=90° 的顶点是中间字母 C），图中角度数值必须与题干文字一致；若配图无法完整表达题干全部显式条件（直角/等边/角度数/编号角），直接放弃配图走 textAlt 文字自描述版，不得输出与题干不符的图。');
       rules.push('学段匹配' + (owner.grade || '初中') + '考纲，不出超纲考点。');
       if (prevFps.length) rules.push('以下已出过的题不得重复或高度雷同（题干开头）：' + prevFps.join(' ｜ '));
       rules.push('题目必须自包含：学生只看平台上的题干+图形就能作答，不需要任何外部材料；禁止输出残缺单词（如 riangle），禁止输出无法渲染的 LaTeX 命令。');
-      if (mode === 'full') rules.push('配图规则：' + FIG_SPEC_DOC + '\n本题科可用图形类型：' + subj.figs + '。'
-        + (hasFigOrigin ? '\n【原题含图，必须配图】原题带图形（' + (item.figureDesc || '见原题图片') + '），本题变式必须同样输出 figure 字段，图形要承载与被考查关系同类的结构（如原题是电路图就画电路图、是几何图形就画几何图形），不得改成纯文字叙述题。' : ''));
-      if (mode === 'simple') rules.push('配图规则：' + (hasFigOrigin
-        ? '【原题含图】只允许简化图形元素，不得取消配图。'
-        : '如必须配图，只用最简单示意图（' + subj.figs + '），规格同上但元素尽量少；能用文字说清的就不要配图。') + FIG_SPEC_DOC);
-      if (mode === 'notext') rules.push('本轮【禁止配图、禁止在题干出现"如图/下图/图中"等图引用词】：若题目原本需要图形，把图形承载的全部条件用文字完整写出（例：不写"如图，在△ABC中"，而写"在△ABC中，AB=AC，∠A=40°，D 为 BC 中点"），保证脱离图形也能独立作答。');
+      if (item.hasFigure || item.figureImg) rules.push('【原题含图 → 每道题都必须带图】本题原题依赖图形理解，因此本次 ' + need + ' 道题【每一道】都必须带同类图形情境（函数图像 / 电路图 / 几何图 / 图表等），并给出可渲染的 figure（同时给 textAlt 图形文字版）；若某道题确实无法配出正确图形，则【直接省略该题，不要输出无图题】。');
+      if (mode === 'full') rules.push('配图规则：' + FIG_SPEC_DOC + '\n本题科可用图形类型：' + subj.figs + '。');
+      if (mode === 'simple') rules.push('配图规则：如必须配图，只用最简单示意图（' + subj.figs + '），规格同上但元素尽量少；能用文字说清的就不要配图。' + FIG_SPEC_DOC);
+      // v5.0：notext 不再彻底禁图，改为「允许配图，但配图题必须同时给 textAlt」——
+      // 原实现明令"禁止配图"，导致 full/simple 失败后出的题必然无图（用户"刻意避开有图题"的根因）。
+      // 保底目标是「脱离图形也能作答」，用「配图 + 强制 textAlt」同样满足且体验更好。
+      if (mode === 'notext') rules.push('本轮为【保底出题】：允许配图，但配图题【必须同时给出 textAlt】——把图形承载的全部条件（直角/等边/角度数/编号角/顶点位置关系）在 textAlt 里用文字完整写出，保证脱离图形也能独立作答；不得输出与题干文字矛盾的图。若无法保证图与文字一致，则只给 textAlt 不给图。');
       if (mode === 'basic') rules.push('本轮只出【同考点基础题】：把复杂题型简化成本考点最基础的考查形式（如实验探究题换成基础选择题），确保一定能出出来。');
-      const fmt = '只输出合法 JSON 数组（不要 markdown 代码围栏、不要任何多余解释、字符串内不要出现未转义的换行）：[{"level":"' + lvNeed[0] + '","content":"题干全文（选择题含 A. B. C. D. 选项）","answerKey":"选择题正确选项字母（非选择题填空字符串）","answer":"参考答案与完整解析","echo":"一句话错因回扣：本题与你在原题中的错因（' + (item.errorCause || '未标注') + '）如何对应"' + (mode === 'full' || mode === 'simple' ? ',"figure":图形规格对象（无图则省略该字段）,"textAlt":"配图题必填：脱离图形也能独立作答的文字版题干（无图题省略该字段）"' : '') + '}' + lvNeed.slice(1).map(l => ', {"level":"' + l + '","content":"...","answerKey":"...","answer":"...","echo":"..."}').join('') + ']';
+      // v5.0：抽出统一的单题 schema，第 2/3 题不再被简化成 "content":"..."（原实现导致后两题缺字段/缺图）
+      const oneSchema = (lv, withFig) =>
+        '{"level":"' + lv + '",'
+        + '"content":"题干全文（选择题必须完整含 A. B. C. D. 四选项，格式：题干…… A. 选项一 B. 选项二 C. 选项三 D. 选项四）",'
+        + '"answerKey":"选择题填唯一正确选项字母 A/B/C/D；非选择题填精确答案字符串",'
+        + '"answer":"参考答案与完整解析（数理化必须有完整解题步骤与最终答案）",'
+        + '"echo":"一句话错因回扣：本题与你在原题中的错因（' + (item.errorCause || '未标注') + '）如何对应",'
+        + '"source":"题目来源（如：改编自人教版八上教材习题 / 某年某地中考真题改编 / 原创仿真题；必须是真实可信的来源，禁止编造）",'
+        + '"accuracy":"正确度：高/中（高=答案可完全采信；凡拿不准必须写中并在answer里注明不确定点，宁缺毋滥）"'
+        + (withFig ? ',"figure":图形规格对象（本题不需要配图则省略该字段）,"textAlt":"配图题必填：脱离图形也能独立作答的完整题干文字版（无图题省略该字段）"' : '')
+        + '}';
+      const fmt = '【必须恰好 ' + need + ' 个 JSON 对象】顺序为 ' + lvNeed.join('、') + '，一个都不能少。\n'
+        + '只输出合法 JSON 数组（不要 markdown 代码围栏、不要任何多余解释、字符串内不要出现未转义的换行）：\n['
+        + lvNeed.map((l, i) => (i ? ', ' : '') + oneSchema(l, mode !== 'basic')).join('') + ']';
       return head + '命题要求：\n' + rules.map((r, i) => (i + 1) + '. ' + r).join('\n') + '\n' + fmt;
     }
-    // —— 单轮生成 + 解析 + 清洗 + 自检 ——
-    async function genRound(mode, need) {
-      const raw = await callVlmEssay(buildPrompt(mode, need), [], 3600, 45000); // 单轮 45s 超时（v3 提速：并行逐题请求后单题 prompt 更小）
+    // —— v3.1 Plan 两段式：第一段先出命题规划（切入角度+数据设定），第二段按规划出题 ——
+    // 规划失败/超时返回 null，自动退化为无规划单段式，不降低成功率
+    function buildPlanPrompt(need) {
+      const lvNeed = lvSpec.slice(0, need);
+      return '你是初中' + item.subject + '命题老师。针对下面这道错题，请先做命题规划：为 ' + need + ' 道练习题各设计【考点切入角度】与【数据/情境设定】，确保彼此不重复、难度梯度为 ' + lvNeed.join('、') + '，且与该题近期已出题目不雷同。\n'
+        + '原题（考点【' + item.knowledgePoint + '】，题型' + item.qtype + '，错因' + (item.errorCause || '未标注') + '）：' + (item.content || '（见图形描述）') + '\n'
+        + (prevFps.length ? '近期已出题目开头（必须避开）：' + prevFps.slice(-6).join(' ｜ ') + '\n' : '')
+        + '【必须恰好 ' + need + ' 条】只输出合法 JSON（不要 markdown 围栏）：{"plan":['
+        + lvNeed.map((l, i) => (i ? ',' : '') + '{"level":"' + l + '","angle":"考点切入角度（具体到哪个知识点、哪一步）","data":"数据/情境设定（具体数值或情境）"}').join('')
+        + ']}';
+    }
+    async function buildPlan(need) {
+      try {
+        const raw = await callVlmEssay(buildPlanPrompt(need), [], 500, 12000); // v5.0：规划 12s 预算（失败仅退化为单段式，压缩它给单轮留余量）
+        const j = parseAiJson(raw);
+        if (j && Array.isArray(j.plan) && j.plan.length) { console.log('[variants] 规划阶段完成（' + j.plan.length + ' 条）'); return j.plan; }
+        return null;
+      } catch (e) { console.log('[variants] 规划阶段跳过:', String(e.message || e).slice(0, 80)); return null; }
+    }
+    // —— v5.0 新增：repairCandidate 抢救机制 ——
+    // 硬错误本应丢题，但部分 hard 是「机械可修」的（选项漏了/缺文字自描述版）。
+    // 与其整题丢弃导致"只出1-2道"，不如花一次轻量调用把它救回来。
+    // 每轮最多修 1 道，作为成本闸（避免整轮退化为逐题重生成）。
+    let repairedThisRound = 0;
+    async function repairCandidate(cand, hards) {
+      const H = hards.join(';');
+      const isOptIssue = /选项/.test(H);
+      const needAlt = /无有效图形且无可用文字版/.test(H);
+      if (!isOptIssue && !needAlt) return null;          // 不可机械修复 → 让上层丢弃
+      if (repairedThisRound >= 1) return null;           // 本轮已修过一道，等降级链
+      repairedThisRound++;
+      try {
+        if (isOptIssue) {
+          // 从解析里回捞选项段落补进题干
+          const m = String(cand.answer || '').match(/A\s*[.、．][^\n]{0,80}?D\s*[.、．][^\n]{0,80}/);
+          if (m && !/选项/.test(cand.content)) {
+            cand.content = cand.content.replace(/[。．.\s]*$/, ' ' + m[0]);
+            const g2 = validateVariantGraded(cand, item.subject);
+            if (!g2.hard.length) { console.log('[variants] repair 修好选项:', cand.content.slice(0, 40)); return cand; }
+            cand.content = c.text;                        // 回滚，避免污染
+          }
+        }
+        if (needAlt || FIG_REF_RE.test(cand.content)) {
+          // 轻量调用补 textAlt（800 token / 20s）
+          const rp = '请把下面这道题改写成【不依赖图形、脱离图形也能独立作答】的完整题干文字版，'
+            + '把图形承载的全部条件（直角、等边、角度数、编号角、顶点位置关系）用文字完整写出。'
+            + '不要输出图形，只输出 JSON：{"textAlt":"文字版题干"}\n'
+            + '原题：' + cand.content;
+          const raw = await callVlmEssay(rp, [], 800, 20000);
+          const j = parseAiJson(raw) || {};
+          const ta = fixMathTerms(String(j.textAlt || '')).text.slice(0, 3000);
+          if (ta && ta.length >= 15 && !FIG_REF_RE.test(ta)) {
+            cand.textAlt = ta;
+            if (needAlt) cand.figure = null;                // 本来就没图；若有图则保留（soft 而已）
+            const g2 = validateVariantGraded(cand, item.subject);
+            if (!g2.hard.length) { console.log('[variants] repair 补好文字版:', cand.content.slice(0, 40)); return cand; }
+          }
+        }
+      } catch (e) { console.log('[variants] repair 异常:', String(e.message || e).slice(0, 80)); }
+      return null;
+    }
+    // —— 单轮生成 + 解析 + 清洗 + 自检（v3.1：失败自动重试 1 次，NO_KEY 除外）——
+    async function genRoundOnce(mode, need, plan) {
+      const raw = await callVlmEssay(buildPrompt(mode, need, plan), [], 3600, 45000); // v5.0：45s（原 40s）；max_tokens 保持 3600（count 恒为 1，一道题 3600 token 充裕，降了会加剧 JSON 截断）
       let arr = parseAiJson(raw);
       if (arr && !Array.isArray(arr) && typeof arr === 'object') { // 数组被对象包裹自动拆包
         const k = Object.keys(arr).find(key => Array.isArray(arr[key]));
@@ -1065,35 +1482,125 @@ const routes = {
       if (!Array.isArray(arr) || !arr.length) { console.log('[variants] parse fail, mode=' + mode, String(raw).slice(0, 200)); throw new Error('AI 返回格式异常'); }
       const fps = new Set(item.variantHistory || []);
       const out = [];
-      for (const [i, v] of arr.slice(0, need).entries()) {
+      // v5.0：不再arr.slice(0, need) 硬截断——AI 多给的题是白捡的出题量，改为「够 need 就停」
+      for (const v of arr) {
+        if (out.length >= need) break;
         // 全字段术语清洗（残缺 token / 英文数学名词 / LaTeX 残留）
         const c = fixMathTerms(String(v.content || '').slice(0, 3000));
         const a = fixMathTerms(String(v.answer || '').slice(0, 2000));
         const e = fixMathTerms(String(v.echo || '').slice(0, 150));
         const ta = fixMathTerms(String(v.textAlt || '').slice(0, 3000));
+        // v2.4：answerKey仅收 A-D 单选字母；填空/计算题的精确答案进 exactAnswer（渲染为输入框，判定走精确比对+AI 等价兜底）
+        const rawAk = String(v.answerKey || '').trim().toUpperCase();
+        const isChoice = /^[A-D]$/.test(rawAk);
         const cand = {
           vid: uid(),
-          level: String(v.level || lvSpec[i] || '基础巩固').slice(0, 10),
+          // v5.0：level 用 lvSpec[out.length]（原 lvSpec[i]，break 后 i 与实际位序脱钩会错位）
+          level: String(v.level || lvSpec[out.length] || '基础巩固').slice(0, 10),
           content: c.text,
-          answerKey: String(v.answerKey || '').trim().toUpperCase().slice(0, 4),
+          answerKey: isChoice ? rawAk : '',
+          exactAnswer: isChoice ? '' : rawAk.slice(0, 50),
           answer: a.text, echo: e.text, textAlt: ta.text,
+          source: String(v.source || '').slice(0, 100),
+          accuracy: String(v.accuracy || '').slice(0, 20),
           figure: validFigure(v.figure) ? v.figure : null,
           badge: mode === 'basic' ? 'AI 生成 · 仿真题（同考点基础题）' : 'AI 生成 · 仿真题',
           createdAt: new Date().toISOString()
         };
-        // 出题自检关卡（v3 完整性校验）：术语清洁 + 残缺/截断/语言/学科/可作答性 + 图一致性
-        const errs = validateVariant(cand, item.subject);
-        if (errs.length) { console.log('[variants] 自检拦截:', errs.join(';'), '|', cand.content.slice(0, 50)); continue; }
+        // v3.3 图形几何质检：不拦截出题，问题写入 figWarn 随题下发（前端据此显示"图形可能有误"标识 + 一键切文字版）
+        if (cand.figure) {
+          const gerrs = figGeoCheck(cand.figure);
+          if (gerrs.length) { console.log('[variants] 图形质检提示:', gerrs.join(';'), '|', cand.content.slice(0, 40)); cand.figWarn = gerrs; }
+        }
+        // v5.0 出题自检关卡：分级放行 —— hard 先尝试 repair 抢救，仍不行才丢；soft 一律降级为警告保留题目
+        const g = validateVariantGraded(cand, item.subject);
+        if (g.hard.length) {
+          const fixed = await repairCandidate(cand, g.hard);
+          if (!fixed) { console.log('[variants] 自检拦截:', g.hard.join(';'), '|', cand.content.slice(0, 50)); continue; }
+        }
+        const softAll = (g.soft || []).concat(Array.isArray(cand.figWarn) ? cand.figWarn : []);
+        if (softAll.length) cand.figWarn = softAll.slice(0, 5);
+        // v5.0：有警告的题必须保证有文字版兜底（实测存量中约 31% 的配图题缺 textAlt）
+        if (!cand.textAlt && cand.figWarn && cand.figWarn.length && FIG_REF_RE.test(cand.content)) {
+          cand.textAlt = cand.content;   // 至少题干本身可独立阅读
+        }
         if (fps.has(cand.content.slice(0, 40))) { console.log('[variants] 去重拦截:', cand.content.slice(0, 40)); continue; }
         out.push(cand);
       }
-      return out;
+      // ⑥ 验算关卡：数理化题入库前强制 AI 独立重算一遍（v5.0：不再因"无修正"弃题）
+      //    v5.0 修复：原判断 `out[i].answerKey && ...` 对非选择题恒为假（answerKey 在构造时已置''），
+      //    导致填空/计算题一旦验算不过必定 _drop 整题 —— 这是"只出1-2道"的头号后端原因。
+      //    新策略：优先采纳修正；非选择题采纳修正解析；无修正但原解析存在则【不弃题】，
+      //    清空答案走 /api/variants/judge 的 AI 判定兜底 + verifyWarn 可见警示。
+      if (out.length && ['数学', '物理', '化学'].includes(item.subject)) {
+        try {
+          const vp = '你是严谨的初中' + item.subject + '阅卷老师。请对下面 ' + out.length + ' 道题逐题独立验算：自己重新完整算一遍，不要顺着参考答案的步骤走，重点核对数值计算、单位、以及答案与题目条件是否自洽。\n'
+            + out.map((o, i) => '【第' + (i + 1) + '题】' + o.content + '\n参考答案：' + (o.answerKey || o.exactAnswer || '（见解析）') + '\n参考解析：' + o.answer).join('\n\n')
+            + '\n\n只输出 JSON 数组，每题一项：{"i":题号,"ok":true或false,"answerKey":"修正后的正确选项字母（仅选择题且答案错误时填）","answer":"修正后的完整答案与解析（含步骤，仅答案错误时填）"}。答案正确就只写 {"i":..,"ok":true}。';
+          const vraw = await callVlmEssay(vp, [], 2400, 30000); // v5.0：30s（原 45s）——不再弃题，不值得久等
+          const vlist = parseAiJson(vraw);
+          if (Array.isArray(vlist) && vlist.length) {
+            for (const chk of vlist) {
+              const i = (+chk.i || 0) - 1;
+              if (i < 0 || i >= out.length || out[i]._drop) continue;
+              if (chk.ok === false || chk.ok === 'false') {
+                const fixAk = String(chk.answerKey || '').trim().toUpperCase();
+                const fixAns = fixMathTerms(String(chk.answer || '')).text.slice(0, 2000);
+                if (out[i].answerKey && /^[A-D]$/.test(fixAk) && fixAns) {
+                  // ① 选择题拿到可信修正 → 采纳
+                  out[i].answerKey = fixAk; out[i].answer = fixAns;
+                  console.log('[variants] 验算修正(选择题) 第' + (i + 1) + '题 → ' + fixAk);
+                } else if (fixAns) {
+                  // ② 非选择题拿到修正解析 → 采纳解析，清空精确答案走 AI 判定兜底
+                  out[i].answer = fixAns; out[i].exactAnswer = '';
+                  out[i].verifyWarn = 'AI 独立验算给出了修正解析，已更新答案，建议对照原题自查';
+                  console.log('[variants] 验算修正(非选择题) 第' + (i + 1) + '题（答案留空走AI判定兜底）');
+                } else if (String(out[i].answer || '').trim()) {
+                  // ③ 无修正但原解析存在 → 不再弃题：清空答案走 AI 判定 + 显著警示
+                  out[i].answerKey = ''; out[i].exactAnswer = '';
+                  out[i].verifyWarn = 'AI 独立验算未通过且无可信修正：答案已留空由 AI 判定兜底，请对照原题自查';
+                  console.log('[variants] 验算未通过，降级为警告（不弃题） 第' + (i + 1) + '题');
+                } else {
+                  // ④ 唯一保留的弃用条件：题干与解析皆空，题目无内容
+                  out[i]._drop = true;
+                  console.log('[variants] 题干与解析皆空，弃用 第' + (i + 1) + '题');
+                }
+              }
+            }
+          }
+        } catch (e) {
+          console.log('[variants] 验算关卡异常（放行原题，不阻断出题）:', String(e.message || e).slice(0, 100));
+        }
+      }
+      return out.filter(o => !o._drop);
+    }
+    // genRound：Plan 两段式（规划 → 出题）+ 失败重试（NO_KEY 不重试，直接抛出）
+    // v3.2：限流/鉴权类失败立即抛给上层跳出降级链（不是题目难度问题，再下探 4 级纯烧 token）；
+    //       网络/超时/服务端类只退避 2s 重试 1 次。
+    async function genRound(mode, need) {
+      const plan = await buildPlan(need);
+      let lastErr;
+      for (let r = 0; r < 2; r++) {
+        try { return await genRoundOnce(mode, need, plan); }
+        catch (e) {
+          if (e.code === 'NO_KEY') throw e;
+          lastErr = e;
+          const k = e.kind || (/429|RateLimit|TPM|SetLimit|usage limit/i.test(String(e.message || e)) ? 'limit' : 'other');
+          if (k === 'limit' || k === 'auth') throw e;        // 通道问题：立即上抛
+          if (r === 0 && (k === 'network' || k === 'timeout' || k === 'server')) {
+            console.log('[variants] ' + mode + ' 通道' + k + '，2 秒后重试 1 次');
+            await new Promise(ok => setTimeout(ok, 2000));
+          }
+        }
+      }
+      throw lastErr;
     }
     try {
       // —— 四级降级链：full → simple → notext → basic，攒够 count 道为止；部分失败自动补 ——
-      // 含图原题：把 notext（强制砍图）排到最后，宁可先试 basic 也优先保住图形
-      const chain = hasFigOrigin ? ['full', 'simple', 'basic', 'notext'] : ['full', 'simple', 'notext', 'basic'];
-      let vars = [], usedMode = 'full', lastErr = '';
+      // v5.0：full/simple 各给 2 次机会（原各 1 次）。几何配图是 AI 最易失败的一环，
+      // 给同一模式第二次机会比直接降级到 notext/basic（题目形态被改写、甚至无图）更划算。
+      const chain = ['full', 'full', 'simple', 'simple', 'notext', 'basic'];
+      let vars = [], usedMode = 'full', lastErr = '', lastKind = '', lastRetryMs = 0;
       for (const mode of chain) {
         if (vars.length >= count) break;
         usedMode = mode;
@@ -1103,12 +1610,23 @@ const routes = {
         } catch (e) {
           lastErr = String(e.message || e);
           if (e.code === 'NO_KEY') return send(res, 200, { ok: false, noKey: true });
-          console.log('[variants] 降级链 ' + mode + ' 失败:', lastErr.slice(0, 120));
+          lastKind = e.kind || (/429|RateLimit|TPM|SetLimit|usage limit/i.test(lastErr) ? 'limit' : '');
+          if (e.retryAfterMs) lastRetryMs = e.retryAfterMs;
+          console.log('[variants] 降级链 ' + mode + ' 失败(' + (lastKind || 'gen') + '):', lastErr.slice(0, 120));
+          // 通道问题（限流/鉴权）与题目难度无关：立即停止下探，省 token
+          if (lastKind === 'limit' || lastKind === 'auth') break;
         }
       }
       if (!vars.length) {
         // 最终兜底：不返回空白，明确告知并保留重试（绝不提示"保存成功"）
-        return send(res, 200, { ok: false, error: '这道题暂时没出好（' + (lastErr || '生成失败').slice(0, 80) + '），请点「重试」再来一次；L1-L5 讲解不受影响。', failKind: lastErr.includes('格式') ? 'format' : 'gen' });
+        const isLimit = lastKind === 'limit' || /429|RateLimit|TPM|SetLimit|usage limit/i.test(lastErr || '');
+        const limitTip = isLimit ? '。AI 通道触发限流或额度已用尽：额度恢复后会自动恢复正常，稍等几分钟点「重试」即可；若持续失败，请家长在教练室检查 AI 通道额度或更换模型配置' : '';
+        return send(res, 200, {
+          ok: false,
+          error: '这道题暂时没出好（' + (lastErr || '生成失败').slice(0, 80) + '），请点「重试」再来一次' + limitTip + '。出题与 L1-L5 讲解、费曼模式相互独立，任何时候都可以直接出题。',
+          failKind: isLimit ? 'limit' : (lastErr.includes('格式') ? 'format' : 'gen'),
+          retryAfterMs: isLimit ? (lastRetryMs || 60000) : undefined
+        });
       }
       // v3：写入时基于最新的 item.variants 合并（前端并行逐题请求时避免互相覆盖）
       item.variants = (Array.isArray(item.variants) ? item.variants : []).concat(vars).slice(-30);
@@ -1123,11 +1641,80 @@ const routes = {
       const notes = [];
       if (usedMode === 'notext') notes.push('图形题已改为文字自描述版');
       if (usedMode === 'basic') notes.push('本题为同考点基础题');
-      send(res, 200, { ok: true, variants: saved, degraded: usedMode !== 'full', degradeNote: notes.join('；'), mode: usedMode });
+      // v5.0：随响应回传 soft 警告汇总，前端可据此提示"本题配图已自动调整/可手动补图"
+      const warn = [];
+      for (const x of saved) {
+        if (Array.isArray(x.figWarn) && x.figWarn.length) warn.push(x.figWarn.join('；'));
+        if (x.verifyWarn) warn.push(x.verifyWarn);
+      }
+      send(res, 200, { ok: true, variants: saved, degraded: usedMode !== 'full', degradeNote: notes.join('；'), mode: usedMode, warn: warn.slice(0, 5) });
     } catch (e) {
       if (e.code === 'NO_KEY') return send(res, 200, { ok: false, noKey: true });
       send(res, 200, { ok: false, error: String(e.message || e).slice(0, 300) });
     }
+  },
+  // 举一反三：单题补图（v5.0 新增）——只针对指定 vid 重出一份 figure + textAlt，**不重出题**
+  //   解决：降级链 notext 曾明令禁图 / 图形数据异常 / 用户想换成更清晰的配图
+  'POST /api/variants/figure': async (req, res, b, q, user) => {
+    const item = db.questions.find(x => x.id === String(b.id || '') && (x.userId === user.id || user.role === 'admin'));
+    if (!item) return send(res, 404, { error: '题目不存在' });
+    const vid = String(b.vid || '');
+    const idx = (item.variants || []).findIndex(x => x.vid === vid);
+    if (idx < 0) return send(res, 404, { error: '这条练习题不存在' });
+    const v = item.variants[idx];
+    // 幂等闸：已有能渲染的图不重复烧 token（force=true 时强制重出）
+    if (validFigure(v.figure) && !b.force) {
+      return send(res, 200, { ok: true, figure: v.figure, textAlt: v.textAlt, figWarn: v.figWarn || [], skipped: '已有有效图形' });
+    }
+    // 限流熔断窗口内直接快速失败（复用出题路由的写法）
+    const _h = refresh.aiHealth && refresh.aiHealth();
+    if (_h && _h.kind === 'limit' && Date.now() < (_h.until || 0)) {
+      const ms = Math.min(60000, _h.until - Date.now());
+      return send(res, 200, { ok: false, failKind: 'limit', retryAfterMs: ms, error: 'AI 通道限流中，约 ' + Math.ceil(ms / 1000) + ' 秒后可重试补图' });
+    }
+    try {
+      const subj = SUBJ_GEN[item.subject] || SUBJ_GEN['数学'];
+      const prompt = '你是初中' + item.subject + '命题老师。请为下面这道题补一份【图形规格 JSON】和【文字自描述版题干】。\n'
+        + '考点【' + item.knowledgePoint + '】，题型' + item.qtype + '：' + (v.content || '') + '\n'
+        + (v.textAlt ? '已有文字版（若已够用可原样返回）：' + v.textAlt + '\n' : '')
+        + '配图规格规则：' + FIG_SPEC_DOC + '\n本题科可用图形类型：' + subj.figs + '。\n'
+        + 'textAlt 必须把图形承载的全部条件（直角/等边/角度数/编号角/顶点位置关系）在文字里写全，保证脱离图形也能独立作答；图与文字不得矛盾。\n'
+        + '只输出 JSON（不要 markdown 围栏）：{"figure":图形规格对象,"textAlt":"文字版完整题干"}';
+      const raw = await callVlmEssay(prompt, [], 2000, 40000);
+      const j = parseAiJson(raw) || {};
+      const fig = validFigure(j.figure) ? j.figure : null;
+      const ta = fixMathTerms(String(j.textAlt || '')).text.slice(0, 3000);
+      if (!fig && !(ta && ta.length >= 15)) {
+        return send(res, 200, { ok: false, error: 'AI 未能补出有效图形或文字版，请稍后重试' });
+      }
+      // 补图只取 soft 警告，绝不因"图字母不一致"等把用户的补图请求判死
+      const g = validateVariantGraded({ content: v.content, textAlt: ta || v.textAlt, figure: fig, answerKey: v.answerKey }, item.subject);
+      v.figure = fig;
+      v.textAlt = ta || v.textAlt || '';
+      delete v.figWarn;
+      v.figWarn = (g.soft || []).slice(0, 5);   // 清旧警告再写新的
+      delete v.verifyWarn;
+      save(true);
+      const back = item.variants[idx] || {};
+      if (!!back.figure !== !!fig) return send(res, 200, { ok: false, error: '补图保存校验未通过，请重试' });
+      console.log('[variants] 补图成功', vid, '| soft:', (back.figWarn || []).join('；') || '无');
+      send(res, 200, { ok: true, figure: back.figure, textAlt: back.textAlt, figWarn: back.figWarn || [], vid });
+    } catch (e) {
+      if (e.code === 'NO_KEY') return send(res, 200, { ok: false, noKey: true });
+      send(res, 200, { ok: false, error: String(e.message || e).slice(0, 200), failKind: (e.kind === 'limit' || e.kind === 'auth') ? e.kind : '' });
+    }
+  },
+  // 举一反三：删除单条练习题（v2.4 补：历史出错的题目此前无删除入口，只能靠"换一批"越积越多）
+  'POST /api/variants/delete': async (req, res, b, q, user) => {
+    const item = db.questions.find(x => x.id === String(b.id || '') && (x.userId === user.id || user.role === 'admin'));
+    if (!item) return send(res, 404, { error: '题目不存在' });
+    const vid = String(b.vid || '');
+    const before = (item.variants || []).length;
+    item.variants = (item.variants || []).filter(x => x.vid !== vid);
+    if (item.variants.length === before) return send(res, 404, { error: '这条练习题不存在或已删除' });
+    save(true);
+    if ((item.variants || []).some(x => x.vid === vid)) return send(res, 500, { error: '删除校验未通过，请重试' });
+    send(res, 200, { ok: true, left: item.variants.length });
   },
   // 举一反三作答判定：选择题比对 answerKey；非选择题 AI 判定
   'POST /api/variants/judge': async (req, res, b, q, user) => {
@@ -1140,6 +1727,10 @@ const routes = {
     if (v.answerKey) {
       const correct = ua.toUpperCase() === v.answerKey;
       return send(res, 200, { ok: true, correct, comment: correct ? '回答正确！' : '正确答案是 ' + v.answerKey + '，对照解析找一找哪一步出了问题。' });
+    }
+    // v2.4：填空/计算题精确答案——规范化后数值等价直接判对；不等价不直接判错（形式可能不同），继续走 AI 等价判定
+    if (v.exactAnswer && ansKey(ua) === ansKey(v.exactAnswer)) {
+      return send(res, 200, { ok: true, correct: true, comment: '回答正确！' });
     }
     const prompt = '你是一位初中' + item.subject + '老师。请判定学生作答是否正确（允许等价表述、计算结果相同即算对）。\n'
       + '题目：' + v.content + '\n参考答案：' + v.answer + '\n学生作答：' + ua + '\n'
@@ -1270,7 +1861,126 @@ const routes = {
     save(true);
     send(res, 200, { ok: true, score: ns });
   },
-  // 用途：重新发布会用本地目录覆盖云端数据，发布前先 backup、发布后 restore，保证线上数据不丢
+  // ==================== 中学生模拟实验（PhET 工具箱）v2 ====================
+  // 设计边界（重要）：
+  //  ① 完全解绑错题——不读取错题、不生成任务、不判对错、不强制回填
+  //  ② 使用 PhET 免费版（无账号、无数据回传）。平台侧只记录「本地行为」：收藏了哪个、最近打开过哪个
+  //  ③ 任何位置都不得声称采集到学生在 PhET 内的操作数据（PhET 免费版拿不到，需 PhET-iO 付费授权）
+  //  ④ CC-BY-4.0 强制署名：前端每个仿真加载时渲染 (名称) by PhET Interactive Simulations, University of Colorado Boulder
+  // 映射表来源：tools/phet_probe*.js 于 2026.10.05 逐条实测（HTTP 200 + 中文 title + X-Frame-Options 允许嵌入）
+  'GET /api/lab/sims': async (req, res, b, q, user) => {
+    const includeHidden = user.role === 'admin' && q.get('all') === '1';
+    const sims = phetSims().filter(s => includeHidden || s.status === 'ok');
+    send(res, 200, {
+      sims,
+      stats: {
+        total: phetSims().length,
+        ok: phetSims().filter(s => s.status === 'ok').length,
+        pending: phetSims().filter(s => s.status !== 'ok').length,
+        allSite: PHET_SITE
+      }
+    });
+  },
+  // 我的收藏 / 最近玩过（ayao 与 atong 数据隔离；家长可查两人）
+  'GET /api/lab/mine': async (req, res, b, q, user) => {
+    send(res, 200, labStateFor(user, q.get('userId')));
+  },
+  'POST /api/lab/fav': async (req, res, b, q, user) => {
+    const slug = String(b.slug || '').trim();
+    if (!slug) return send(res, 400, { error: '缺少 slug' });
+    const sim = phetSims().find(s => s.slug === slug);
+    if (!sim) return send(res, 404, { error: '仿真不存在' });
+    if (!db.labFavs || typeof db.labFavs !== 'object' || Array.isArray(db.labFavs)) db.labFavs = {};
+    // 不可变更新：始终基于当前值构造新数组后整体替换，避免任何引用/并发歧义
+    const cur = Array.isArray(db.labFavs[user.id]) ? db.labFavs[user.id].slice() : [];
+    const i = cur.indexOf(slug);
+    if (b.fav === false || b.fav === 0) { if (i >= 0) cur.splice(i, 1); }
+    else if (i < 0) cur.unshift(slug);
+    db.labFavs[user.id] = cur;
+    save();
+    send(res, 200, { ok: true, favs: cur, count: cur.length });
+  },
+  'POST /api/lab/recent': async (req, res, b, q, user) => {
+    const slug = String(b.slug || '').trim();
+    if (!slug) return send(res, 400, { error: '缺少 slug' });
+    if (!phetSims().some(s => s.slug === slug)) return send(res, 404, { error: '仿真不存在' });
+    if (!db.labRecent || typeof db.labRecent !== 'object' || Array.isArray(db.labRecent)) db.labRecent = {};
+    const arr = Array.isArray(db.labRecent[user.id]) ? db.labRecent[user.id].slice() : [];
+    const i = arr.indexOf(slug);
+    if (i >= 0) arr.splice(i, 1);
+    arr.unshift(slug);
+    if (arr.length > 30) arr.length = 30;
+    db.labRecent[user.id] = arr;
+    save();
+    send(res, 200, { ok: true, recent: arr });
+  },
+  // 使用指南弹窗状态（每个账号独立记忆「已关闭」）
+  'POST /api/lab/guide': async (req, res, b, q, user) => {
+    if (!db.labGuide) db.labGuide = {};
+    const key = b.closed === false ? 'open' : 'closed';
+    db.labGuide[user.id] = key;
+    save();
+    send(res, 200, { ok: true, state: key });
+  },
+  // 管理员维护映射表：改说明 / 改标签 / 隐藏 / 标记待修正
+  'POST /api/lab/sim-update': async (req, res, b, q, user) => {
+    if (user.role !== 'admin') return send(res, 403, { error: '仅家长账号可维护仿真列表' });
+    const slug = String(b.slug || '');
+    const all = phetSims();
+    const i = all.findIndex(s => s.slug === slug);
+    if (i < 0) return send(res, 404, { error: '仿真不存在' });
+    const s = all[i];
+    if (b.desc !== undefined) s.desc = String(b.desc).slice(0, 200);
+    if (b.en !== undefined) s.en = String(b.en).slice(0, 120);
+    if (b.status !== undefined) s.status = ['ok', 'pending', 'hidden'].includes(b.status) ? b.status : s.status;
+    if (Array.isArray(b.grades)) s.grades = b.grades.filter(x => ['初二', '初三'].includes(x));
+    if (b.chapter !== undefined) s.chapter = String(b.chapter).slice(0, 40);
+    persistPhet();
+    send(res, 200, { ok: true, sim: s });
+  },
+  // 管理员新增自定义仿真（仅链接与嵌入，不二次分发本体）
+  'POST /api/lab/sim-add': async (req, res, b, q, user) => {
+    if (user.role !== 'admin') return send(res, 403, { error: '仅家长账号可添加仿真' });
+    const slug = String(b.slug || '').trim();
+    if (!/^[a-z0-9][a-z0-9-]{1,48}$/.test(slug)) return send(res, 400, { error: 'slug 格式不正确（小写字母、数字、连字符）' });
+    if (phetSims().some(s => s.slug === slug)) return send(res, 400, { error: '该 slug 已存在' });
+    const url = String(b.url || '').trim() || (`https://phet.colorado.edu/sims/html/${slug}/latest/${slug}_zh_CN.html`);
+    if (!/^https:\/\/phet\.colorado\.edu\//.test(url)) return send(res, 400, { error: '仅允许 phet.colorado.edu 官方链接（合规要求：不二次分发本体）' });
+    if (!/(_zh_CN|_all)\.html$/.test(url)) return send(res, 400, { error: '链接必须以 _zh_CN.html 结尾（中文优先）' });
+    phetSims().push({
+      slug,
+      en: String(b.en || slug).slice(0, 120),
+      cn: String(b.cn || '').slice(0, 80) || slug,
+      desc: String(b.desc || '').slice(0, 200),
+      subject: String(b.subject || '物理').slice(0, 20),
+      grades: Array.isArray(b.grades) ? b.grades.filter(x => ['初二', '初三'].includes(x)) : ['初二'],
+      chapter: String(b.chapter || '').slice(0, 40),
+      url,
+      embeddable: true,
+      status: 'ok',
+      addedAt: new Date().toISOString().slice(0, 10),
+      addedBy: 'admin'
+    });
+    persistPhet();
+    send(res, 200, { ok: true, count: phetSims().length });
+  },
+  // 用途：重新发布会用本地目录覆盖云端数据，发布前先backup、发布后 restore，保证线上数据不丢
+  // ---------- 「刷新」栏目 v2.0（每日资讯卡片：今日 / 触发 / 归档 / 状态）----------
+  'GET /api/refresh/today': async (req, res) => { send(res, 200, refresh.viewToday()); },
+  'POST /api/refresh/trigger-daily': async (req, res, b) => {
+    const r = refresh.ensureDaily({ force: !!(b && b.force), date: (b && b.date) || undefined, upgrade: !!(b && b.upgrade) });
+    if (r.promise) r.promise.catch(() => {});   // 异步执行，绝不阻塞请求
+    send(res, 200, { ok: true, started: !!r.started, skipped: !!r.skipped, reason: r.reason || '', date: r.date, upgraded: r.upgraded || 0 });
+  },
+  // v3.2 自愈：手动触发「就地升级」——把当日素材卡重新过一遍 AI 改写（额度恢复后把降级卡片刷回正常态）
+  'POST /api/refresh/upgrade': async (req, res, b) => {
+    const r = refresh.upgradeDaily({ force: !!(b && b.force), date: (b && b.date) || undefined });
+    if (r.promise) r.promise.catch(() => {});
+    send(res, 200, { ok: true, started: !!r.started, skipped: !!r.skipped, reason: r.reason || '', kind: r.kind || '', targets: r.targets || 0, retryAfterMs: r.retryAfterMs || 0, date: r.date });
+  },
+  'GET /api/refresh/archive': async (req, res, b, q) => { send(res, 200, refresh.viewArchive((q.get('date') || '').trim())); },
+  'GET /api/refresh/status': async (req, res) => { send(res, 200, refresh.status()); },
+
   'GET /api/backup': async (req, res, b, q, user) => {
     if (user.role !== 'admin') return send(res, 403, { error: '仅家长账号可备份' });
     res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Content-Disposition': "attachment; filename=\"cuotipu_backup_" + today() + ".json\"" });
@@ -1294,6 +2004,34 @@ const routes = {
     for (const [t, uid_] of sessions) if (db.users.find(u => u.id === uid_)) valid.set(t, uid_);
     sessions = valid; persistSessions();
     send(res, 200, { ok: true, users: db.users.length, questions: db.questions.length, essays: db.essays.length });
+  },
+  // 2026-12-03 试卷资料库：上传的 PDF 自动归档，含日期与删除键
+  'GET /api/archive': async (req, res, b, q, user) => {
+    if (user.role !== 'admin') return send(res, 403, { error: '仅家长账号可管理' });
+    if (q.get('id')) {
+      const p = (db.pdfs || []).find(x => x.id === q.get('id'));
+      return send(res, 200, p ? { id: p.id, name: p.name, dataUrl: p.dataUrl } : { error: '未找到' });
+    }
+    send(res, 200, { items: (db.pdfs || []).map(p => ({ id: p.id, name: p.name, date: p.date, size: p.size })) });
+  },
+  'POST /api/archive': async (req, res, b, q, user) => {
+    if (user.role !== 'admin') return send(res, 403, { error: '仅家长账号可管理' });
+    const name = String(b.name || '').slice(0, 200);
+    const dataUrl = String(b.dataUrl || '');
+    if (!name || !dataUrl) return send(res, 400, { error: '参数缺失' });
+    if (dataUrl.length > 8000000) return send(res, 400, { error: 'PDF 过大（上限约 6MB）' });
+    if (!Array.isArray(db.pdfs)) db.pdfs = [];
+    db.pdfs.unshift({ id: uid(), name, dataUrl, size: Math.round(dataUrl.length * 0.75), date: today() });
+    if (db.pdfs.length > 60) db.pdfs = db.pdfs.slice(0, 60); // 最多 60 份，最早的自动淘汰
+    save(true);
+    send(res, 200, { ok: true, count: db.pdfs.length });
+  },
+  'DELETE /api/archive': async (req, res, b, q, user) => {
+    if (user.role !== 'admin') return send(res, 403, { error: '仅家长账号可管理' });
+    const id = q.get('id');
+    db.pdfs = (db.pdfs || []).filter(p => p.id !== id);
+    save(true);
+    send(res, 200, { ok: true });
   }
 };
 
@@ -1302,6 +2040,18 @@ const server = http.createServer(async (req, res) => {
   try {
     const u = new URL(req.url, 'http://x');
     const pathname = u.pathname;
+    // 「刷新」内部任务接口（不对外暴露：必须是已登录家长账号）
+    if (pathname === '/internal/fetch-daily') {
+      const uu = auth(req);
+      if (!uu || uu.role !== 'admin') return send(res, 403, { error: 'forbidden' });
+      const bd = await readBody(req);
+      const useUpgrade = !!(bd && bd.upgrade);
+      const r = useUpgrade
+        ? refresh.upgradeDaily({ force: true, date: (bd && bd.date) || undefined })
+        : refresh.ensureDaily({ force: true, date: (bd && bd.date) || undefined });
+      if (r.promise) r.promise.catch(() => {});
+      return send(res, 200, { ok: true, started: !!r.started, skipped: !!r.skipped, reason: r.reason || '', upgraded: r.upgraded || 0, date: r.date });
+    }
     if (pathname.startsWith('/api/')) {
       const key = req.method + ' ' + pathname;
       const handler = routes[key];
@@ -1328,5 +2078,10 @@ const server = http.createServer(async (req, res) => {
 // 回归测试可 require 本文件取内部函数（不启动服务）；直接 node server.js 才监听端口
 if (require.main === module) {
   server.listen(PORT, '0.0.0.0', () => console.log('桃花岛-逍遥错题铺 running at http://localhost:' + PORT));
+  // v3.2 自愈后台看守：每 10 分钟探测一次 AI 通道；额度恢复后自动把当日素材卡升级为 AI 改写版。
+  // 只在主进程启动（require 用于回归测试时不启定时器，避免测试进程不退出）。
+  try { refresh.startWatchdog({ intervalMs: 10 * 60 * 1000 }); } catch (e) { console.error('[refresh] watchdog 启动失败:', e && e.message); }
+  // v4.0 周期调度器：每 2 小时自动换新一批（每 60 秒 tick 检查一次，条件满足才起一轮）
+  try { refresh.startScheduler({ intervalMs: 60 * 1000 }); } catch (e) { console.error('[refresh] scheduler 启动失败:', e && e.message); }
 }
-module.exports = { validateVariant, fixMathTerms, parseAiJson, validFigure };
+module.exports = { validateVariant, fixMathTerms, parseAiJson, validFigure, figGeoCheck, ansKey, figLabels, classifyAiError, arkError, getDb: () => db };

@@ -4,9 +4,9 @@
 const fs = require('fs');
 const path = require('path');
 
-const ONLINE = 'https://cuotipu-25824.app.workbuddy.host';
+const ONLINE = 'https://cuotipu-21253.app.workbuddy.host';
 // 分享码：平台要求带 sharecode 才能访问应用，缺失会返回 403「链接不完整」
-const SHARECODE = 'HUOO7GTRC7';
+const SHARECODE = 'XNKCN4ZSSK';
 const SC = '?sharecode=' + SHARECODE;
 // 管理员凭据从 seed.local.json（已 .gitignore）或环境变量读取，代码库内不留明文。
 const ADMIN = (() => {

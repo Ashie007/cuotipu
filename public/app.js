@@ -4,9 +4,9 @@
 'use strict';
 
 // ---------- 常量 ----------
-const SUBJECTS = ['语文','数学','英语','物理','化学','生物','地理','历史','道法'];
+const SUBJECTS = ['语文','数学','英语','物理','化学'];  // 2026-12-03 聚焦：只保留主科，删生物/地理/历史/道法
 const SUB_ICON = {'语文':'📖','数学':'📐','英语':'🔤','物理':'⚡','化学':'🧪','生物':'🌿','地理':'🌍','历史':'📜','道法':'⚖️'};
-const SCIENCE = ['数学','物理','化学','生物']; // 理科重逻辑步骤；文科重规范角度
+const SCIENCE = ['数学','物理','化学']; // 理科重逻辑步骤；文科重规范角度
 const QTYPES = ['选择题','填空题','计算题','解答题','实验题','阅读题','作文题','材料分析题'];
 const ERROR_CAUSES = [
   {v:'概念不清', falseErr:false}, {v:'审题失误', falseErr:true}, {v:'计算失误', falseErr:true},
@@ -46,7 +46,7 @@ const S = {
   pendingImages: [],   // {name, dataUrl}
   drafts: [],          // 待保存题目草稿
   // 筛选
-  filter: { subject: '', status: '', kw: '' },
+  filter: { subject: '', status: '', kw: '', dateRange: '', dateFrom: '', dateTo: '' },
   coachKid: 'u1',
   users: [],                                       // 全部账号（/api/users），供归属学生选择与学生名展示
   addKid: localStorage.getItem('tp_add_kid') || 'u1',   // 录入页「归属学生」默认值（记住上次选择）
@@ -60,12 +60,14 @@ const S = {
   essayTab: 'grade',
   essays: [],            // 当前学生的作文列表
   essayDraft: { images: [], examType: '中考' }, // 作文上传草稿
-  feynmanBest: JSON.parse(localStorage.getItem('tp_feynman') || '{}')
+  feynmanBest: JSON.parse(localStorage.getItem('tp_feynman') || '{}'),
+  lab: null   // 2026.10.05 v2.3 中学生模拟实验（PhET 工具箱），由 lab.js 的 labInitState() 初始化
 };
 const $ = s => document.querySelector(s);
 const $$ = s => Array.from(document.querySelectorAll(s));
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const today = () => new Date().toISOString().slice(0, 10);
+const fmtDate = iso => { const d = String(iso || '').slice(0, 10); if (!d || d.length < 10) return ''; const p = d.split('-'); return p[0].slice(2) + '-' + p[1] + '-' + (+p[2]); };
 
 // =====================================================
 // v3 N1：学生昵称统一（数据库内部仍用账号 ID/原名，展示层全部用 通通/遥遥）
@@ -296,16 +298,34 @@ function viewLogin() {
     <div class="login-title">桃花岛 · 逍遥「错题铺」</div>
     <div class="login-sub">错题入铺 · 分层修炼 · 逍遥提分</div>
     <input id="lg-user" placeholder="账号" autocomplete="username">
-    <input id="lg-pass" type="password" placeholder="密码" autocomplete="current-password">
+    <div class="pw-wrap">
+      <input id="lg-pass" type="password" placeholder="密码" autocomplete="current-password">
+      <button type="button" class="pw-eye" id="lg-eye" title="按住查看密码" aria-label="按住查看密码">👁</button>
+    </div>
     <button class="btn-login" onclick="doLogin()">登 岛</button>
     <div class="login-accounts">
       <b>🔑 三个账户</b><br>
-      🧒 <b>ayao</b> — 遥遥 · 初二<br>
-      🧑 <b>atong</b> — 通通 · 初三<br>
+      🧒 <b>ayao</b> — 遥遥 · 初二 · 深圳宝安外国语学校<br>
+      🧑 <b>atong</b> — 通通 · 初三 · 深圳宝安中学<br>
       👨‍👩‍👦 <b>sier</b> — 思迩（家长 / 教练 · 管理员）
     </div>
   </div></div>`;
   $('#lg-pass').addEventListener('keydown', e => { if (e.key === 'Enter') doLogin(); });
+
+  // 密码眼睛：按住（鼠标/触摸）显示明文，松开恢复密文
+  const eye = $('#lg-eye'), pass = $('#lg-pass');
+  const eyeShow = () => { pass.type = 'text'; eye.classList.add('is-active'); };
+  const eyeHide = () => { pass.type = 'password'; eye.classList.remove('is-active'); };
+  eye.addEventListener('pointerdown', e => { e.preventDefault(); eye.setPointerCapture?.(e.pointerId); eyeShow(); });
+  eye.addEventListener('pointerup', eyeHide);
+  eye.addEventListener('pointercancel', eyeHide);
+  eye.addEventListener('lostpointercapture', eyeHide);
+  eye.addEventListener('pointerleave', e => { if (e.buttons === 0) eyeHide(); });
+  // 键盘可达性：空格/回车按住显示（keydown 重复触发无妨）
+  eye.addEventListener('keydown', e => { if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); eyeShow(); } });
+  eye.addEventListener('keyup', eyeHide);
+  eye.addEventListener('blur', eyeHide);
+  window.addEventListener('blur', eyeHide);
 }
 async function doLogin() {
   try {
@@ -333,9 +353,14 @@ const NAVS = [
   { id: 'bank',     ic: '📚', t: '错题铺' },
   { id: 'analysis', ic: '📊', t: '分析洞察' },
   { id: 'learn',    ic: '🎯', t: '学习修炼' },
+  { id: 'lab',      ic: '🔬', t: '中学生模拟实验' },   // 2026.10.05 v2.3 PhET 工具箱（与错题完全解绑）
   { id: 'stats',    ic: '🏅', t: '统计成就' },
-  { id: 'coach',    ic: '🧭', t: '教练室', admin: true }
+  { id: 'coach',    ic: '🧭', t: '教练室', admin: true },
+  { id: 'archive',  ic: '🗂️', t: '试卷资料库', admin: true }
 ];
+// WorkBuddy 交流入口 —— 直达 WorkBuddy 网页版在线对话框（改地址只需改这一处）
+// v4.0：改为 www.workbuddy.cn/app（网页版对话入口），用微信扫码登录即可在浏览器里直接用 WorkBuddy 对话。
+const WORKBUDDY_CHAT_URL = 'https://www.workbuddy.cn/app';
 async function enterApp() {
   await ensureUsers();
   await loadData();
@@ -349,19 +374,28 @@ function renderShell() {
       <div class="brand"><div class="b1">🌸 桃花岛</div><div class="b2">逍遥「错题铺」</div></div>
       ${NAVS.filter(n => !n.admin || isAdmin).map(n =>
         `<button class="nav-item" data-tab="${n.id}" onclick="go('${n.id}')"><span class="ic">${n.ic}</span><span class="t">${n.t}</span></button>`).join('')}
+      <a class="nav-item" style="text-decoration:none" href="${WORKBUDDY_CHAT_URL}" target="_blank" rel="noopener" title="微信扫码登录，直接在浏览器里用 WorkBuddy 对话"><span class="ic">💬</span><span class="t">WorkBuddy 交流</span></a>
       <div class="side-user">
         <b>${esc(nick(S.user.name))}</b> ${S.user.role === 'admin' ? '· 家长(管理员)' : ''}<br>
         ${esc(S.user.grade)} ${esc(S.user.school)}
         <button class="btn-logout" onclick="logout()">退出登录</button>
       </div>
     </div>
-    <div class="main" id="main"></div>
+    <div class="main${S.tab === 'lab' ? ' wide' : ''}" id="main"></div>
   </div>`;
+  if (typeof labInitState === 'function' && !S.lab) S.lab = labInitState();
 }
 async function go(tab, arg) {
   S.tab = tab;
+  // v5.0：离开 Refresh 时清掉 body 标记类，避免影响其它栏目的移动端内边距
+  if (document.body && tab !== 'refresh') document.body.classList.remove('rf-page');
+  if (typeof labInitState === 'function') {
+    if (!S.lab) S.lab = labInitState();
+    if (tab === 'lab') { const m = $('#main'); if (m) m.classList.add('wide'); }
+    else { const m = $('#main'); if (m) m.classList.remove('wide'); }
+  }
   $$('.nav-item').forEach(n => n.classList.toggle('active', n.dataset.tab === tab));
-  const fn = { home: viewHome, add: viewAdd, essay: viewEssay, bank: viewBank, analysis: viewAnalysis, learn: viewLearn, stats: viewStats, coach: viewCoach }[tab];
+  const fn = { home: viewHome, add: viewAdd, essay: viewEssay, bank: viewBank, analysis: viewAnalysis, learn: viewLearn, stats: viewStats, coach: viewCoach, archive: viewArchive, lab: viewLab }[tab];
   if (fn) await fn(arg);
 }
 
@@ -396,7 +430,42 @@ async function viewHome() {
         ${stubborn ? qs.filter(q => q.wrongCount >= 3 && q.status === 'active').slice(0, 3).map(q => qCardHtml(q)).join('') :
         '<div class="empty"><span class="ei">😌</span>没有顽固错题，保持住！</div>'}</div>
       <div class="card"><h3>🗺️ 知识地图预警（掌握度&lt;60% 标红）</h3>${heatMiniHtml(qs)}</div>
-    </div>`;
+    </div>
+    ${labEntryHtml()}
+    ${workbuddyEntryHtml()}`;
+}
+// 首页「刷新」入口卡片（2026.10.08 新增一级栏目；v5.0 改为每天 09:00 一批、四栏各 4 条）
+function refreshEntryHtml() {
+  return `<div class="lab-entry rf-entry" onclick="go('refresh')">
+    <div class="le-ic">🛰️</div>
+    <div class="le-txt">
+      <b>刷新 · 今日份的热闹</b>
+      <span>每天早上 9 点更新一批：4 个栏目 × 各 4 条 = 16 条，条条都是挑过的</span>
+    </div>
+    <div class="le-go">翻牌看看 →</div>
+  </div>`;
+}
+// 首页「WorkBuddy 交流」入口卡片（微信扫码登录后在浏览器里直接对话）
+function workbuddyEntryHtml() {
+  return `<div class="lab-entry wb-entry">
+    <div class="le-ic">💬</div>
+    <div class="le-txt">
+      <b>WorkBuddy 交流</b>
+      <span>点一下就打开 WorkBuddy 网页版对话框 · 微信扫码登录即可用 · 复杂的活儿交给它干</span>
+    </div>
+    <a class="le-go" style="text-decoration:none" href="${WORKBUDDY_CHAT_URL}" target="_blank" rel="noopener">打开对话 →</a>
+  </div>`;
+}
+// 首页「中学生模拟实验」入口卡片（v2.3新增 · B1：三个账号均可见）
+function labEntryHtml() {
+  return `<div class="lab-entry" onclick="go('lab')">
+    <div class="le-ic">🔬</div>
+    <div class="le-txt">
+      <b>中学生模拟实验 · 逍遥实验室</b>
+      <span>按年级和知识点组织的中文仿真实验工具箱 · 学到相关知识点时进去玩一玩</span>
+    </div>
+    <div class="le-go">进入 →</div>
+  </div>`;
 }
 function heatMiniHtml(qs) {
   let red = [];
@@ -425,9 +494,11 @@ function qCardHtml(q, idx) {
         ${q.isFalse ? '<span class="tag green">假错</span>' : '<span class="tag red">真错</span>'}
       </div>
       <span class="tag ${q.status === 'mastered' ? 'green' : ''}">${q.status === 'mastered' ? '✅ 已消灭' : '错 ' + q.wrongCount + ' 次'}</span>
+      ${(S.user && (S.user.role === 'admin' || q.userId === S.user.id)) ? `<button class="btn ghost sm no-print" style="margin-right:6px" title="直接让 AI 出 3 道同考点练习题" onclick="event.stopPropagation();genVariantsFromCard('${q.id}')">🤖 直接出题</button>` : ''}
       ${(S.user && (S.user.role === 'admin' || q.userId === S.user.id)) ? `<button class="q-del no-print" title="删除这道错题（进回收站）" onclick="event.stopPropagation();delQuestion('${q.id}',true)">🗑️</button>` : ''}
     </div>
-    <div class="q-content">${esc(q.content).slice(0, 160)}${q.content.length > 160 ? '…' : ''}</div>
+    <div class="q-content">${esc(q.content).slice(0, 160)}${q.content.length > 160 ? '…' : ''}${q.createdAt ? `<span class="q-date">（${fmtDate(q.createdAt)}）</span>` : ''}</div>
+    ${q.figureImg ? `<div style="margin-top:6px"><img src="${q.figureImg}" class="zoomable" title="点击放大看配图" style="max-width:190px;max-height:150px;border-radius:8px;border:1px solid var(--line);cursor:zoom-in" onclick="event.stopPropagation();openLightbox([findQ('${q.id}').figureImg],0)"></div>` : ''}
     <div class="q-meta">
       <span class="tag grey">难度 ${'⭐'.repeat(q.difficulty)}</span>
       ${q.errorCause ? `<span class="tag red">${esc(q.errorCause)}</span>` : ''}
@@ -435,6 +506,53 @@ function qCardHtml(q, idx) {
       <span style="margin-left:auto;font-size:11.5px;color:var(--ink-2)">掌握度
         <span class="mastery-bar"><i style="width:${q.mastery}%;background:${mCol}"></i></span> ${q.mastery}%</span>
     </div></div>`;
+}
+
+// =====================================================
+// 图片工具（2026-12-03 新增）：文件读取压缩、按角度旋转、统一存为 JPEG dataURL
+// =====================================================
+// 把 File 压到长边 <= maxSide 的 JPEG dataURL，避免原图几 MB 撑爆 data.json
+function fileToCompressedDataUrl(file, maxSide, quality) {
+  maxSide = maxSide || 1400; quality = quality || 0.82;
+  return new Promise((resolve, reject) => {
+    const fr = new FileReader();
+    fr.onerror = () => reject(new Error('图片读取失败'));
+    fr.onload = () => {
+      const img = new Image();
+      img.onerror = () => reject(new Error('图片解析失败'));
+      img.onload = () => {
+        const sc = Math.min(1, maxSide / Math.max(img.width, img.height));
+        const cv = document.createElement('canvas');
+        cv.width = Math.round(img.width * sc); cv.height = Math.round(img.height * sc);
+        cv.getContext('2d').drawImage(img, 0, 0, cv.width, cv.height);
+        resolve(cv.toDataURL('image/jpeg', quality));
+      };
+      img.src = fr.result;
+    };
+    fr.readAsDataURL(file);
+  });
+}
+// 按角度（可含任意角度）+ 水平翻转，重新绘制成新 dataURL（用于「保存旋转」）
+function rotateDataUrl(dataUrl, deg, flip) {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onerror = () => reject(new Error('图片解析失败'));
+    img.onload = () => {
+      const rad = (deg || 0) * Math.PI / 180;
+      const sin = Math.abs(Math.sin(rad)), cos = Math.abs(Math.cos(rad));
+      const w = img.width, h = img.height;
+      const nw = Math.round(w * cos + h * sin), nh = Math.round(w * sin + h * cos);
+      const cv = document.createElement('canvas');
+      cv.width = nw; cv.height = nh;
+      const ctx = cv.getContext('2d');
+      ctx.translate(nw / 2, nh / 2);
+      ctx.rotate(rad);
+      if (flip) ctx.scale(-1, 1);
+      ctx.drawImage(img, -w / 2, -h / 2);
+      resolve(cv.toDataURL('image/jpeg', 0.9));
+    };
+    img.src = dataUrl;
+  });
 }
 
 // =====================================================
@@ -479,7 +597,7 @@ async function viewAdd() {
   api('/api/vlm-status').then(st => {
     if (!st.configured) {
       const z = document.querySelector('.upload-zone');
-      if (z) z.insertAdjacentHTML('afterend', '<div class="think-timer" style="margin-top:10px">🤖 AI 识别未配置豆包 API Key（火山方舟） —— 平台仍可正常使用（切题/框选/手动录入），配置 Key 后自动识别题目文字（方法见操作手册 FAQ）</div>');
+      if (z) z.insertAdjacentHTML('afterend', '<div class="think-timer" style="margin-top:10px">🤖 AI 识别未配置WorkBuddy AI Key（火山方舟） —— 平台仍可正常使用（切题/框选/手动录入），配置 Key 后自动识别题目文字（方法见操作手册 FAQ）</div>');
     }
   }).catch(() => {});
 }
@@ -538,6 +656,7 @@ async function onPdfPicked(input) {
     return;
   }
   for (const f of files) {
+    archivePdf(f).catch(() => {}); // 2026-12-03：PDF 自动归档到资料库
     try {
       const buf = await f.arrayBuffer();
       const pdf = await window.pdfjsLib.getDocument({ data: buf }).promise;
@@ -564,6 +683,7 @@ function renderThumbs() {
   const el = $('#thumbs'); if (!el) return;
   el.innerHTML = S.pendingImages.map((p, i) => `
     <div class="thumb"><img src="${p.dataUrl}" title="点击放大核验" onclick="openLightbox(S.pendingImages.map(p=>p.dataUrl),${i},{onDelete:lbDelPending,onReplace:lbRepPending,onRestore:lbResPending})">
+      ${p._used ? '<span class="t-used">已切 ✓</span>' : ''}
       <button class="t-del" onclick="if(confirm('确认删除这张图片？')){S.pendingImages.splice(${i},1);renderThumbs()}">×</button>
       <div class="t-ft" onclick="openCrop(${i})">✂️ 切题/框选</div>
       <div class="t-ft" style="background:#eef4fd;color:#3b6bb5" onclick="quickSingle(${i})">整页=1题</div>
@@ -578,15 +698,15 @@ window.lbResPending = (i, src) => { S.pendingImages.splice(Math.min(i, S.pending
 function quickSingle(i) {
   const p = S.pendingImages[i];
   const d = pushDraft({ content: '', images: [p.dataUrl], source: '拍照', hasFigure: true, _recog: 'doing' });
-  S.pendingImages.splice(i, 1); renderThumbs();
-  toast('已生成 1 道题，豆包AI 识别中…', 'ok');
+  if (S.pendingImages[i]) S.pendingImages[i]._used = true; renderThumbs();
+  toast('已生成 1 道题，WorkBuddy AI 识别中…', 'ok');
   aiRecognize(p.dataUrl).then(r => {
     const dd = S.drafts.find(x => x._id === d._id);
     if (dd) { applyOcrResult(dd, r); renderDrafts(); }
   });
 }
 
-// --- AI 识别（豆包AI VLM，服务端中转，Key 在 vlm_config.json） ---
+// --- AI 识别（WorkBuddy AI VLM，服务端中转，Key 在 vlm_config.json） ---
 async function aiRecognize(dataUrl) {
   try {
     const r = await api('/api/ocr', 'POST', { image: dataUrl });
@@ -601,10 +721,10 @@ function applyOcrResult(d, r) {
     let text = r.text;
     const m = text.match(/【含图[：:](.+?)】/);
     if (m) { d.hasFigure = true; d.figureDesc = m[1].trim(); text = text.replace(/\n?【含图[：:].+?】/, '').trim(); }
-    d.content = text; d._recog = 'wait'; d._conf = '豆包AI';
+    d.content = text; d._recog = 'wait'; d._conf = 'WorkBuddy AI';
   } else if (r.status === 'nokey') {
     d._recog = 'fail';
-    toast('未配置豆包 API Key（火山方舟），无法自动识别，请手动录入（配置方法见操作手册 FAQ）', 'err');
+    toast('未配置WorkBuddy AI Key（火山方舟），无法自动识别，请手动录入（配置方法见操作手册 FAQ）', 'err');
   } else if (r.status === 'unreadable') {
     d._recog = 'fail';
     toast('这张图实在识别不了（过于模糊/潦草），请手动补录或重新拍摄', 'err');
@@ -655,15 +775,21 @@ function openCrop(i) {
   const view = $('#crop-view'), stage = $('#crop-stage'), img = $('#crop-img');
   const finishBtn = () => { const b = $('.modal .btn.green'); if (b) b.textContent = '✅ 生成 ' + $$('.crop-box').length + ' 道题'; };
   // ---------- 视图变换（缩放/平移） ----------
-  const V = { z: 1, tx: 0, ty: 0, fit: 1, mode: 'draw' }; // mode: draw=框选 pan=平移
-  const applyV = () => { stage.style.transform = `translate(${V.tx}px,${V.ty}px) scale(${V.z})`; $('#crop-zoom-lbl').textContent = Math.round(V.z * 100) + '%'; };
+  const V = { z: 1, fit: 1, mode: 'draw' }; // mode: draw=框选 pan=平移；缩放走真实尺寸+滚动容器
+  const applyV = () => {
+    stage.style.width = Math.round(img.naturalWidth * V.z) + 'px';
+    stage.style.height = Math.round(img.naturalHeight * V.z) + 'px';
+    $('#crop-zoom-lbl').textContent = Math.round(V.z * 100) + '%';
+  };
   const clampZ = z => Math.min(10, Math.max(0.05, z));
-  // 以视口内某点 (px,py) 为锚点缩放：缩放前后锚点下的图内容不动
+  // 以视口内某点 (px,py) 为锚点缩放：缩放前后锚点下的图内容不动（基于滚动位置换算）
   function zoomAt(px, py, nz) {
     nz = clampZ(nz);
-    const sx = (px - V.tx) / V.z, sy = (py - V.ty) / V.z; // 锚点对应的原图坐标
-    V.tx = px - sx * nz; V.ty = py - sy * nz; V.z = nz;
+    const sx = (view.scrollLeft + px) / V.z, sy = (view.scrollTop + py) / V.z;
+    V.z = nz;
     applyV();
+    view.scrollLeft = sx * nz - px;
+    view.scrollTop = sy * nz - py;
   }
   const viewCenter = () => { const r = view.getBoundingClientRect(); return [r.width / 2, r.height / 2]; };
   window.cropZoom = f => { const [cx, cy] = viewCenter(); zoomAt(cx, cy, V.z * f); };
@@ -671,8 +797,8 @@ function openCrop(i) {
     const r = view.getBoundingClientRect();
     V.fit = Math.min(r.width / img.naturalWidth, r.height / img.naturalHeight);
     V.z = V.fit;
-    V.tx = (r.width - img.naturalWidth * V.z) / 2; V.ty = (r.height - img.naturalHeight * V.z) / 2;
     applyV();
+    view.scrollLeft = 0; view.scrollTop = 0;
   };
   window.cropActual = () => { const [cx, cy] = viewCenter(); zoomAt(cx, cy, 1); };
   window.toggleCropMode = () => {
@@ -682,14 +808,17 @@ function openCrop(i) {
     b.classList.toggle('on', V.mode === 'pan');
     view.classList.toggle('panning', V.mode === 'pan');
   };
-  const initView = () => { stage.style.width = img.naturalWidth + 'px'; stage.style.height = img.naturalHeight + 'px'; window.cropFit(); };
+  const initView = () => { window.cropFit(); };
   if (img.complete && img.naturalWidth) initView(); else img.onload = initView;
-  // 滚轮 / 触控板双指（ctrlKey）缩放
+  // 滚轮：Ctrl/Cmd+滚轮 = 缩放；普通滚轮 = 上下滚动容器（2026-12-03 新增：放大后可上下拉动）
   view.addEventListener('wheel', e => {
-    e.preventDefault();
-    const r = view.getBoundingClientRect();
-    const f = Math.exp(-e.deltaY * (e.deltaMode === 1 ? 0.05 : 0.0015));
-    zoomAt(e.clientX - r.left, e.clientY - r.top, V.z * f);
+    if (e.ctrlKey || e.metaKey) {
+      e.preventDefault();
+      const r = view.getBoundingClientRect();
+      const f = Math.exp(-e.deltaY * (e.deltaMode === 1 ? 0.05 : 0.0015));
+      zoomAt(e.clientX - r.left, e.clientY - r.top, V.z * f);
+    }
+    // 否则不拦截默认滚动，由 overflow:auto 的容器自然滚动
   }, Object.assign({ passive: false }, sig));
   // ---------- 框选 / 平移 / 双指捏合 ----------
   const ptrs = new Map(); // 进行中的触点
@@ -701,10 +830,10 @@ function openCrop(i) {
     if (ptrs.size === 2) { // 双指：取消框选，进入捏合
       if (drawing) { drawing.remove(); drawing = null; start = null; }
       const [a, b] = [...ptrs.values()];
-      pinch = { d: Math.hypot(a.x - b.x, a.y - b.y), cx: (a.x + b.x) / 2, cy: (a.y + b.y) / 2, z: V.z, tx: V.tx, ty: V.ty };
+      pinch = { d: Math.hypot(a.x - b.x, a.y - b.y), z: V.z };
       return;
     }
-    if (V.mode === 'pan' || e.button === 1) { panStart = { x: e.clientX, y: e.clientY, tx: V.tx, ty: V.ty }; e.preventDefault(); return; }
+    if (V.mode === 'pan' || e.button === 1) { panStart = { x: e.clientX, y: e.clientY, sl: view.scrollLeft, st: view.scrollTop }; e.preventDefault(); return; }
     if (e.target.closest('.crop-box')) return;
     start = stagePct(e);
     drawing = document.createElement('div'); drawing.className = 'crop-box';
@@ -719,11 +848,10 @@ function openCrop(i) {
       const d = Math.hypot(a.x - b.x, a.y - b.y), cx = (a.x + b.x) / 2, cy = (a.y + b.y) / 2;
       const r = view.getBoundingClientRect();
       zoomAt(cx - r.left, cy - r.top, pinch.z * d / (pinch.d || 1));
-      V.tx += cx - pinch.cx; V.ty += cy - pinch.cy; pinch.cx = cx; pinch.cy = cy; pinch.z = V.z;
-      applyV();
+      pinch.z = V.z;
       return;
     }
-    if (panStart) { V.tx = panStart.tx + e.clientX - panStart.x; V.ty = panStart.ty + e.clientY - panStart.y; applyV(); return; }
+    if (panStart) { view.scrollLeft = panStart.sl - (e.clientX - panStart.x); view.scrollTop = panStart.st - (e.clientY - panStart.y); return; }
     if (!start || !drawing) return;
     const cur = stagePct(e);
     drawing.style.left = Math.min(start.x, cur.x) + '%'; drawing.style.top = Math.min(start.y, cur.y) + '%';
@@ -781,15 +909,15 @@ function openCrop(i) {
         if (dd) { applyOcrResult(dd, r); renderDrafts(); }
       });
     });
-    S.pendingImages.splice(imgIdx, 1);
-    closeModal(); renderThumbs();
-    toast('已切出 ' + boxes.length + ' 道题，豆包AI 逐题识别中…', 'ok');
+    if (S.pendingImages[imgIdx]) S.pendingImages[imgIdx]._used = true; // 2026-12-03：切完不删页，可再次切题，仅手动删除
+    closeConfirmed(); renderThumbs();
+    toast('已切出 ' + boxes.length + ' 道题，WorkBuddy AI 逐题识别中…（本页已保留，可再次切题或手动删除）', 'ok');
   };
 }
 
-// --- 语音录制（麦克风 → WAV 16k 单声道，上传豆包 ASR 转文字） ---
+// --- 语音录制（麦克风 → WAV 16k 单声道，上传WorkBuddy AI 转文字） ---
 // 说明：浏览器 SpeechRecognition 走 Google 服务，国内环境不可用（service-not-allowed），
-// 因此统一改为「本地录音 → 豆包全模态模型转写」，手机/电脑/微信浏览器均可用。
+// 因此统一改为「本地录音 → WorkBuddy AI 全模态模型转写」，手机/电脑/微信浏览器均可用。
 const VoiceRec = {
   ctx: null, stream: null, proc: null, chunks: [], active: false,
   async start() {
@@ -844,7 +972,7 @@ const VoiceRec = {
     return btoa(bin);
   }
 };
-// 统一调豆包转写；返回文字，失败抛错（含友好提示）
+// 统一调 WorkBuddy AI 转写；返回文字，失败抛错（含友好提示）
 async function asrTranscribe() {
   const b64 = await VoiceRec.stop();
   if (!b64) throw new Error('没有录到声音，请重试');
@@ -897,19 +1025,14 @@ function renderDrafts() {
     <div class="draft" data-did="${d._id}">
       <div class="draft-head"><b>第 ${i + 1} 题 · ${esc(d.source)}</b>
         <span>
-          ${d._recog === 'doing' ? '<span class="recog-status recog-wait">⏳ 豆包AI 识别中…</span>' : ''}
+          ${d._recog === 'doing' ? '<span class="recog-status recog-wait">⏳ WorkBuddy AI 识别中…</span>' : ''}
           ${d._recog === 'wait' ? `<span class="recog-status recog-wait">⚠️ 识别待确认 ${d._conf || ''} · 点文本框一键修正</span>` : ''}
           ${d._recog === 'fail' ? '<span class="recog-status recog-fail">❌ 无法识别，请手动补录</span>' : ''}
           ${d._recog === 'ok' ? '<span class="recog-status recog-ok">✅ 已确认</span>' : ''}
           ${d.images.length && d._recog !== 'doing' ? `<button class="btn ghost sm" onclick="rerunOcr('${d._id}')">🤖 AI识别</button>` : ''}
           <button class="btn grey sm" onclick="delDraft('${d._id}')">删除</button>
         </span></div>
-      ${(d.images || []).length ? `<div class="img-strip">
-        ${d.images.map((im, i) => `<div class="img-cell"><img src="${im}" title="点击放大 / 旋转" onclick="openLightbox((S.drafts.find(x=>x._id==='${d._id}')||{}).images,${i},{onReplace:(k,u)=>{const dd=S.drafts.find(x=>x._id==='${d._id}');if(dd){dd.images[k]=u;renderDrafts();}}})">
-          <button class="ic rot" title="顺时针旋转 90°" onclick="event.stopPropagation();draftImgRotate('${d._id}',${i})">↻</button>
-          <button class="ic del" title="删除这张" onclick="event.stopPropagation();draftImgDel('${d._id}',${i})">×</button></div>`).join('')}
-        ${d.images.length < 4 ? `<button class="img-add" title="再补一张图" onclick="attachImg('${d._id}')">＋<span>加图</span></button>` : ''}
-      </div>` : ''}
+      ${d.images.length ? `<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px">${d.images.map((im, ii) => `<img src="${im}" class="zoomable" title="点击放大 / 旋转核验（第 ${ii + 1} 张）" style="max-width:110px;max-height:110px;border-radius:8px;border:1px solid var(--line);display:block" onclick="openLightbox((S.drafts.find(x=>x._id==='${d._id}')||{}).images,${ii})">`).join('')}</div>` : ''}
       <textarea placeholder="题目内容（识别错了直接点这里改）" oninput="draftField('${d._id}','content',this.value);draftConfirm('${d._id}')">${esc(d.content)}</textarea>
       <div class="row">
         <select onchange="draftField('${d._id}','subject',this.value);draftField('${d._id}','knowledgePoint','');renderDrafts()">${SUBJECTS.map(s => `<option ${s === d.subject ? 'selected' : ''}>${s}</option>`).join('')}</select>
@@ -918,93 +1041,61 @@ function renderDrafts() {
         <select onchange="draftField('${d._id}','errorCause',this.value)"><option value="">错因(入铺后归因)</option>${ERROR_CAUSES.map(c => `<option ${c.v === d.errorCause ? 'selected' : ''}>${c.v}</option>`).join('')}</select>
         <label style="font-size:12.5px;color:var(--ink-2)">难度 <input type="number" min="1" max="5" value="${d.difficulty}" style="width:44px" onchange="draftField('${d._id}','difficulty',+this.value)"></label>
         <label style="font-size:12.5px;color:var(--ink-2)">分值 <input type="number" min="1" max="100" value="${d.points}" style="width:52px" onchange="draftField('${d._id}','points',+this.value)"></label>
+        <label style="font-size:12.5px;color:var(--ink-2)">上传日期 <b>${fmtDate(today())}</b></label>
         <input type="text" placeholder="来源试卷(如:9月月考)" value="${esc(d.exam)}" style="width:150px" onchange="draftField('${d._id}','exam',this.value)">
       </div>
       <div class="row">
         <label style="font-size:12.5px;color:var(--ink-2)"><input type="checkbox" ${d.hasFigure ? 'checked' : ''} onchange="draftField('${d._id}','hasFigure',this.checked)"> 🖼️ 含图形题</label>
         ${d.hasFigure ? `<input type="text" placeholder="图形文字描述(如:抛物线开口向上,交x轴于A、B两点)" value="${esc(d.figureDesc)}" style="flex:1;min-width:260px" onchange="draftField('${d._id}','figureDesc',this.value)">
-        <button class="btn ghost sm" onclick="attachImg('${d._id}')">补图</button>` : ''}
+        <button class="btn ghost sm" onclick="attachImg('${d._id}')">${d.figureImg ? '换一张图' : '补图'}</button>` : ''}
       </div>
+      ${d.figureImg ? `<div style="margin-top:8px;padding:8px;border:1px dashed var(--peach-d);border-radius:10px;background:#fffafc">
+        <div style="font-size:12px;color:var(--ink-2);margin-bottom:6px">📷 <b>题目配图</b>（会显示在题目下方，打印与出题时一并带上）</div>
+        <div style="position:relative;display:inline-block">
+          <img src="${d.figureImg}" title="点击放大 / 旋转 / 翻转" style="max-width:190px;max-height:190px;border-radius:8px;border:1px solid var(--line);display:block;cursor:zoom-in" onclick="openLightbox([(S.drafts.find(x=>x._id==='${d._id}')||{}).figureImg],0,{onRotate:(i,u)=>lbRotDraftFigure('${d._id}',u)})">
+          <button class="q-del no-print" style="position:absolute;top:-8px;right:-8px" title="移除配图" onclick="event.stopPropagation();delDraftFigure('${d._id}')">✕</button>
+        </div>
+      </div>` : ''}
     </div>`).join('');
 }
 window.draftField = (id, k, v) => { const d = S.drafts.find(x => x._id === id); if (d) d[k] = v; };
 window.draftConfirm = id => { const d = S.drafts.find(x => x._id === id); if (d && d._recog !== 'none') { d._recog = 'ok'; const el = document.querySelector(`[data-did="${id}"] .recog-status`); if (el) { el.className = 'recog-status recog-ok'; el.textContent = '✅ 已确认'; } } };
 window.delDraft = id => { S.drafts = S.drafts.filter(d => d._id !== id); renderDrafts(); };
-// --- 图片工具：读取压缩与旋转（统一入口，避免各处重复 canvas 逻辑）---
-function readImgFile(file, maxEdge = 1500, quality = 0.85) {
-  return new Promise((resolve, reject) => {
-    const r = new FileReader();
-    r.onerror = () => reject(new Error('读取图片失败'));
-    r.onload = () => {
-      const img = new Image();
-      img.onerror = () => reject(new Error('图片格式无法解析，请换一张或先转成 JPG'));
-      img.onload = () => {
-        const sc = Math.min(1, maxEdge / Math.max(img.width, img.height));
-        const cv = document.createElement('canvas');
-        cv.width = Math.max(1, Math.round(img.width * sc));
-        cv.height = Math.max(1, Math.round(img.height * sc));
-        const g = cv.getContext('2d');
-        g.fillStyle = '#fff'; g.fillRect(0, 0, cv.width, cv.height); // 透明 PNG 转 JPEG 会发黑，先铺白底
-        g.drawImage(img, 0, 0, cv.width, cv.height);
-        resolve(cv.toDataURL('image/jpeg', quality));
-      };
-      img.src = r.result;
-    };
-    r.readAsDataURL(file);
-  });
-}
-window.rotateImg = (src, deg = 90) => new Promise((resolve, reject) => {
-  const img = new Image();
-  img.onerror = () => reject(new Error('图片加载失败，无法旋转'));
-  img.onload = () => {
-    const rad = deg * Math.PI / 180;
-    const swap = Math.abs(deg % 180) === 90;
-    const w = swap ? img.height : img.width;
-    const h = swap ? img.width : img.height;
-    const cv = document.createElement('canvas');
-    cv.width = w; cv.height = h;
-    const g = cv.getContext('2d');
-    g.fillStyle = '#fff'; g.fillRect(0, 0, w, h);
-    g.translate(w / 2, h / 2); g.rotate(rad);
-    g.drawImage(img, -img.width / 2, -img.height / 2);
-    const sc = Math.min(1, 1600 / Math.max(w, h)); // 旋转后大图再压一次，避免体积翻倍
-    if (sc < 1) {
-      const cv2 = document.createElement('canvas');
-      cv2.width = Math.round(w * sc); cv2.height = Math.round(h * sc);
-      cv2.getContext('2d').drawImage(cv, 0, 0, cv2.width, cv2.height);
-      return resolve(cv2.toDataURL('image/jpeg', 0.85));
-    }
-    resolve(cv.toDataURL('image/jpeg', 0.85));
-  };
-  img.src = src;
-});
+// 2026-12-03 修复：原实现「补图」把图片 push 进 d.images 后既不重绘也不落库，草稿卡又只渲染
+//   images[0]，用户点完「补图」看到 toast 却找不到图 —— 这就是"补图后图片无法找到"的根因。
+//   现改为：压缩后写入独立的 d.figureImg（题目配图，与试卷照片 images 分离），并立即重绘卡片。
 window.attachImg = id => {
-  const inp = document.createElement('input'); inp.type = 'file'; inp.accept = 'image/*';
-  inp.multiple = true;
+  const inp = document.createElement('input');
+  inp.type = 'file'; inp.accept = 'image/*'; inp.setAttribute('capture', 'environment');
   inp.onchange = async () => {
-    const files = Array.from(inp.files || []); if (!files.length) return;
-    const d = S.drafts.find(x => x._id === id); if (!d) return;
+    const f = inp.files && inp.files[0]; if (!f) return;
     try {
-      for (const f of files) {
-        if ((d.images || []).length >= 4) { toast('单题最多 4 张图', 'err'); break; }
-        const url = await readImgFile(f);
-        d.images.push(url);
-      }
-      d.hasFigure = true;
-      renderDrafts(); // 关键：补图后必须重渲染，否则界面仍是旧内容
-      toast('已补 ' + files.length + ' 张图，点缩略图可放大或旋转', 'ok');
-    } catch (e) { toast(e.message || '补图失败', 'err'); }
+      toast('正在处理图片…', 'ok');
+      const url = await fileToCompressedDataUrl(f, 1400, 0.82);
+      const d = S.drafts.find(x => x._id === id);
+      if (!d) return;
+      d.figureImg = url;
+      renderDrafts();
+      toast('配图已添加，可在题目下方预览；点图可放大/旋转', 'ok');
+    } catch (e) { toast('补图失败：' + e.message, 'err'); }
   };
   inp.click();
 };
-window.draftImgRotate = async (id, i) => {
-  const d = S.drafts.find(x => x._id === id); if (!d || !d.images[i]) return;
-  try { d.images[i] = await rotateImg(d.images[i], 90); renderDrafts(); toast('已旋转，保存后生效', 'ok'); }
-  catch (e) { toast(e.message, 'err'); }
+// 移除草稿配图
+window.delDraftFigure = id => {
+  const d = S.drafts.find(x => x._id === id);
+  if (!d) return;
+  d.figureImg = '';
+  renderDrafts();
+  toast('已移除配图', 'ok');
 };
-window.draftImgDel = (id, i) => {
-  const d = S.drafts.find(x => x._id === id); if (!d) return;
-  d.images.splice(i, 1); renderDrafts();
+// 配图旋转回调（lightbox 内保存后写回草稿）
+window.lbRotDraftFigure = (id, newUrl) => {
+  const d = S.drafts.find(x => x._id === id);
+  if (!d) return;
+  d.figureImg = newUrl;
+  renderDrafts();
+  toast('旋转已保存到配图', 'ok');
 };
 async function saveDrafts() {
   if (!S.drafts.length) return toast('没有待保存的题目', 'err');
@@ -1015,7 +1106,8 @@ async function saveDrafts() {
     const cause = ERROR_CAUSES.find(c => c.v === d.errorCause);
     return { subject: d.subject, qtype: d.qtype, content: d.content, answer: d.answer, knowledgePoint: kp,
       errorCause: d.errorCause, isFalse: cause ? cause.falseErr : false, difficulty: d.difficulty,
-      hasFigure: d.hasFigure, figureDesc: d.figureDesc, images: d.images, source: d.source, exam: d.exam, points: d.points };
+      hasFigure: d.hasFigure || !!d.figureImg, figureDesc: d.figureDesc, figureImg: d.figureImg || '',
+      images: d.images, source: d.source, exam: d.exam, points: d.points };
   });
   const payloadMB = JSON.stringify(items).length / 1048576;
   if (payloadMB > 10) return toast('本次图片总量约 ' + payloadMB.toFixed(1) + 'MB，超过单次上限，请分两批入铺', 'err');
@@ -1083,6 +1175,8 @@ async function viewEssay() {
         </select>
         <button class="btn ghost sm" onclick="$('#essay-file').click()">📷 拍照 / 选图（可多张）</button>
         <input id="essay-file" type="file" accept="image/*" multiple style="display:none" onchange="essayImagesPicked(this)">
+        <button class="btn ghost sm" onclick="$('#essay-pdf').click()">📄 上传 PDF</button>
+        <input id="essay-pdf" type="file" accept="application/pdf" style="display:none" onchange="essayPdfPicked(this)">
       </div>
       <div id="essay-thumbs" class="thumb-row"></div>
       <textarea id="essay-text" placeholder="作文正文：拍照后 AI 自动誊写到此处，也可直接粘贴；提交前请校对错字（错字会影响评分）" style="width:100%;min-height:150px;border:1px solid var(--line);border-radius:8px;padding:10px;resize:vertical" oninput="$('#essay-wc').textContent=essayWordCount(this.value)"></textarea>
@@ -1202,6 +1296,36 @@ function essayImagesPicked(input) {
     r.readAsDataURL(f);
   });
 }
+// 2026-12-03 新增：作文支持上传 PDF（渲染成图片后走同一套誊写流程）
+async function essayPdfPicked(input) {
+  const files = Array.from(input.files || []); input.value = '';
+  if (!files.length) return;
+  toast('正在解析 PDF…');
+  const ok = await loadPdfJs();
+  if (!ok) return toast('PDF 解析组件加载失败（网络受限），请改用拍照上传', 'err');
+  for (const f of files) {
+    archivePdf(f).catch(() => {}); // 2026-12-03：PDF 自动归档到资料库
+    try {
+      const buf = await f.arrayBuffer();
+      const pdf = await window.pdfjsLib.getDocument({ data: buf }).promise;
+      const n = Math.min(pdf.numPages, 4);
+      for (let p = 1; p <= n; p++) {
+        if (S.essayDraft.images.length >= 4) break;
+        const page = await pdf.getPage(p);
+        const base = page.getViewport({ scale: 1 });
+        const scale = Math.min(2.2, 1600 / base.width);
+        const vp = page.getViewport({ scale });
+        const cv = document.createElement('canvas');
+        cv.width = vp.width; cv.height = vp.height;
+        await page.render({ canvasContext: cv.getContext('2d'), viewport: vp }).promise;
+        S.essayDraft.images.push({ name: f.name + ' 第' + p + '页', dataUrl: cv.toDataURL('image/jpeg', 0.82) });
+      }
+      renderEssayThumbs();
+      essayOcrAll();
+      toast('《' + f.name + '》已导入 ' + n + ' 页手稿，正在誊写…', 'ok');
+    } catch (e) { toast('《' + f.name + '》解析失败：' + (e && e.message), 'err'); }
+  }
+}
 window.essayOcrAll = async () => {
   const imgs = S.essayDraft.images;
   if (!imgs.length) return toast('请先上传作文手稿照片', 'err');
@@ -1214,7 +1338,7 @@ window.essayOcrAll = async () => {
     try {
       const r = await api('/api/essay/ocr', 'POST', { image: imgs[i].dataUrl });
       if (r.ok && r.text) { if (r.conf === '低') lowConf = true; ta.value += (ta.value ? '\n\n' : '') + r.text; added++; }
-      else if (r.noKey) { toast('未配置豆包 Key，请家长在教练室配置', 'err'); break; }
+      else if (r.noKey) { toast('未配置WorkBuddy AI Key，请家长在教练室配置', 'err'); break; }
       else if (r.unreadable) toast('第 ' + (i + 1) + ' 页无法辨认，建议重拍', 'err');
       else toast('第 ' + (i + 1) + ' 页识别出错：' + (r.error || '') + '，可点「重新誊写」重试', 'err');
     } catch (e) { toast('誊写失败：' + e.message + '，可点「重新誊写」重试', 'err'); break; }
@@ -1381,7 +1505,7 @@ function essayModelTab(es) {
 // --- 作文 AI 调用（silent 模式供一键全流程串行调用） ---
 async function _essayApi(path, body) {
   const r = await api(path, 'POST', body);
-  if (r.noKey) throw new Error('未配置豆包 Key，请家长在教练室配置');
+  if (r.noKey) throw new Error('未配置WorkBuddy AI Key，请家长在教练室配置');
   if (!r.ok) throw new Error(r.error || '生成失败，请重试');
   return r;
 }
@@ -1442,16 +1566,17 @@ window.editEssayText = id => {
   const es = S.essays.find(e => e.id === id); if (!es) return;
   openModal(`<button class="modal-close" onclick="closeModal()">×</button>
     <h2>✏️ 编辑作文正文</h2>
-    <input id="ee-title" value="${esc(es.title || '')}" placeholder="作文题目" style="width:100%;padding:8px 10px;border:1px solid var(--line);border-radius:8px;margin-bottom:8px">
-    <textarea id="ee-text" style="width:100%;min-height:260px;border:1px solid var(--line);border-radius:8px;padding:10px">${esc(es.text)}</textarea>
+    <input id="ee-title" data-draft="ee-title" value="${esc(es.title || '')}" placeholder="作文题目" style="width:100%;padding:8px 10px;border:1px solid var(--line);border-radius:8px;margin-bottom:8px">
+    <textarea id="ee-text" data-draft="ee-text" style="width:100%;min-height:260px;border:1px solid var(--line);border-radius:8px;padding:10px">${esc(es.text)}</textarea>
     <div style="font-size:12px;color:var(--ink-2);margin-top:6px">修改正文后，已生成的评分/润色不会自动更新，请按需重新生成。</div>
-    <div style="text-align:right;margin-top:10px"><button class="btn" onclick="saveEssayText('${es.id}')">保存</button></div>`);
+    <div style="text-align:right;margin-top:10px"><button class="btn" onclick="saveEssayText('${es.id}')">保存</button></div>`, es.id);
 };
 window.saveEssayText = async id => {
   const title = $('#ee-title').value.trim(), text = $('#ee-text').value.trim();
   if (essayWordCount(text) < 50) return toast('正文太短', 'err');
   const r = await api('/api/essays?id=' + id, 'PUT', { title, text });
   const es = S.essays.find(e => e.id === id); if (es) { es.title = title; es.text = text; es.wordCount = r.wordCount; }
+  clearDrafts(id);
   openEssay(id, S.essayTab || 'grade');
   toast('已保存', 'ok');
 };
@@ -1464,7 +1589,7 @@ window.saveCoachNote = async id => {
 window.delEssay = async id => {
   if (!confirm('确定删除这篇作文及其评审报告？')) return;
   await api('/api/essays?id=' + id, 'DELETE');
-  closeModal(); viewEssay(); toast('已删除');
+  closeConfirmed(); viewEssay(); toast('已删除');
 };
 window.speakEssay = (id, btn) => {
   const es = S.essays.find(e => e.id === id);
@@ -1510,7 +1635,7 @@ async function viewBank() {
   const kids = students();
   $('#main').innerHTML = `
     <div class="page-title">错题铺</div>
-    <div class="page-sub">共 ${S.data.questions.length} 道 ｜ 已消灭 ${S.data.questions.filter(q => q.status === 'mastered').length} 道 ｜ 点击题目进入修炼（L1-L5 分层讲解 · 费曼模式 · 举一反三）</div>
+    <div class="page-sub">共 ${S.data.questions.length} 道 ｜ 已消灭 ${S.data.questions.filter(q => q.status === 'mastered').length} 道 ｜ 点击题目查看错因归因与举一反三练习</div>
     <div class="filter-bar no-print">
       ${isAdmin ? `<select title="选择要查看的学生错题簿" onchange="S.bankKid=this.value;localStorage.setItem('tp_bank_kid',this.value);viewBank()">
         <option value="all" ${S.bankKid === 'all' ? 'selected' : ''}>👨‍👧‍👦 全部学生</option>
@@ -1523,8 +1648,18 @@ async function viewBank() {
         <option value="stubborn" ${f.status === 'stubborn' ? 'selected' : ''}>顽固(错≥3)</option>
         <option value="figure" ${f.status === 'figure' ? 'selected' : ''}>含图题</option>
       </select>
+      <select title="按上传日期筛选" onchange="S.filter.dateRange=this.value;if(this.value!=='custom'){S.filter.dateFrom='';S.filter.dateTo='';}viewBank()">
+        <option value="" ${f.dateRange === '' ? 'selected' : ''}>📅 全部日期</option>
+        <option value="today" ${f.dateRange === 'today' ? 'selected' : ''}>今天</option>
+        <option value="7" ${f.dateRange === '7' ? 'selected' : ''}>近 7 天</option>
+        <option value="30" ${f.dateRange === '30' ? 'selected' : ''}>近 30 天</option>
+        <option value="month" ${f.dateRange === 'month' ? 'selected' : ''}>本月</option>
+        <option value="custom" ${f.dateRange === 'custom' ? 'selected' : ''}>自定义</option>
+      </select>
+      ${f.dateRange === 'custom' ? `<input type="date" value="${f.dateFrom}" onchange="S.filter.dateFrom=this.value;viewBank()"><input type="date" value="${f.dateTo}" onchange="S.filter.dateTo=this.value;viewBank()">` : ''}
       <input placeholder="🔍 搜索题目/知识点" value="${esc(f.kw)}" oninput="S.filter.kw=this.value;renderBankList()">
       <button class="btn ghost sm" onclick="printBank()">🖨️ 打印出题本</button>
+      <button class="btn ghost sm" onclick="printBankWord()">📝 下载Word</button>
       <button class="btn ghost sm" onclick="toggleBankManage()">☑️ 管理</button>
       <button class="btn ghost sm" onclick="viewTrash()">🗑️ 回收站</button>
     </div>
@@ -1542,6 +1677,17 @@ function renderBankList() {
   if (f.status === 'mastered') qs = qs.filter(q => q.status === 'mastered');
   if (f.status === 'stubborn') qs = qs.filter(q => q.wrongCount >= 3 && q.status === 'active');
   if (f.status === 'figure') qs = qs.filter(q => q.hasFigure);
+  // 按上传日期筛选
+  if (f.dateRange) {
+    const dd = q => String(q.createdAt || '').slice(0, 10);
+    const now = new Date(today() + 'T00:00:00').getTime(), DAY = 86400000;
+    const gap = q => Math.round((now - new Date(dd(q) + 'T00:00:00').getTime()) / DAY);
+    if (f.dateRange === 'today') qs = qs.filter(q => dd(q) === today());
+    else if (f.dateRange === '7') qs = qs.filter(q => { const g = gap(q); return g >= 0 && g <= 6; });
+    else if (f.dateRange === '30') qs = qs.filter(q => { const g = gap(q); return g >= 0 && g <= 29; });
+    else if (f.dateRange === 'month') qs = qs.filter(q => dd(q).slice(0, 7) === today().slice(0, 7));
+    else if (f.dateRange === 'custom') qs = qs.filter(q => { const d = dd(q); return (!f.dateFrom || d >= f.dateFrom) && (!f.dateTo || d <= f.dateTo); });
+  }
   if (f.kw) qs = qs.filter(q => (q.content + q.knowledgePoint).includes(f.kw));
   S._bankView = qs; // 当前筛选结果（管理模式「全选」只作用于可见范围，避免误删另一孩子/他科的题）
   if (!qs.length) {
@@ -1598,33 +1744,24 @@ function openQuestion(id) {
     </div>
     <div class="card" style="background:var(--peach-xl);margin-bottom:10px">
       <div class="q-content">${richText(q.content) || '<i style="color:var(--ink-2)">（无文字，见下图/图形描述）</i>'}</div>
+      ${q.createdAt ? `<div style="margin-top:4px;font-size:12px;color:var(--ink-2)">📅 上传日期：${fmtDate(q.createdAt)}</div>` : ''}
       ${!q.content.trim() && (q.images || []).length ? `<div style="margin-top:8px"><button class="btn sm" onclick="reOcr('${q.id}',this)">🤖 AI 识别图片补全文字</button></div>` : ''}
+      ${q.figureImg ? `<div style="margin-top:10px;text-align:center"><img src="${q.figureImg}" class="zoomable" title="点击放大 / 旋转 / 翻转" style="max-width:100%;max-height:420px;border-radius:8px;border:1px solid var(--line);cursor:zoom-in" onclick="openLightbox([findQ('${q.id}').figureImg],0)"></div>` : ''}
       ${q.hasFigure && q.figureDesc ? `<div style="font-size:13px;color:var(--ink-2);border-top:1px dashed var(--line);padding-top:8px;margin-top:6px">🖼️ <b>图形描述：</b>${richText(q.figureDesc)}</div>` : ''}
       ${(q.images || []).map((im, i) => `<img src="${im}" class="zoomable" title="点击放大核验" style="max-width:100%;border-radius:8px;border:1px solid var(--line);margin-top:8px" onclick="openLightbox(findQ('${q.id}').images,${i})">`).join('')}
     </div>
     ${!q.errorCause ? `<div class="think-timer">🧭 <b>先做错因归因</b>（引导选择）：这道题为什么错？
       <div style="margin-top:8px;display:flex;gap:6px;flex-wrap:wrap">${ERROR_CAUSES.map(c =>
         `<button class="btn ghost sm" onclick="setCause('${q.id}','${c.v}')">${c.v}${c.falseErr ? '(假错)' : ''}</button>`).join('')}</div></div>` : ''}
-    <h3 style="margin:14px 0 6px;color:var(--peach-d)">📶 L1-L5 分层讲解 <small style="color:var(--ink-2);font-weight:400">（每层先自己思考 10 秒，再看讲解！）</small></h3>
-    ${[1, 2, 3, 4, 5].map(l => lvlHtml(q, l)).join('')}
-    <h3 style="margin:16px 0 6px;color:var(--peach-d)">🎤 费曼模式 · 讲给 AI 听</h3>
-    <div class="feynman-box">
-      <div style="font-size:12.5px;color:var(--ink-2);margin-bottom:6px">用自己的话把这道题<b>讲明白</b>：考了什么、怎么解、当时为什么错、下次怎么办。可以打字，也可以点「🎤 语音输入」直接讲（识别文本会回显在下方，可先修改再评判）。AI 判定的是<b>解法正确性</b>——用与标准答案不同的解法讲对同样得高分（≥80 分点亮「小讲师」徽章）。</div>
-      <textarea id="feynman-text" placeholder="开始你的讲解…"></textarea>
-      <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:8px">
-        <button class="btn ghost sm" onclick="feynmanVoice(this)">🎤 语音输入</button>
-        <button class="btn" onclick="feynmanJudge('${q.id}')">🤖 AI 评判</button>
-      </div>
-      <div id="feynman-result"></div>
-    </div>
-    <h3 style="margin:16px 0 6px;color:var(--peach-d)">🔁 举一反三（铺内真题 + AI 现场出题，平台内直接作答）</h3>
+    <h3 style="margin:14px 0 6px;color:var(--peach-d)">🔁 举一反三（同考点仿真题 · 附详尽答案供自查）</h3>
     <div id="variants">${variantsHtml(q)}</div>
     <div class="no-print" style="display:flex;gap:10px;margin-top:18px;flex-wrap:wrap;border-top:1px solid var(--line);padding-top:14px">
       <button class="btn green" onclick="reviewQ('${q.id}','right')">✅ 这次做对了</button>
       <button class="btn" style="background:linear-gradient(135deg,#e0708a,#c2305a)" onclick="reviewQ('${q.id}','wrong')">❌ 还是错了</button>
       <button class="btn ghost" onclick="editQuestion('${q.id}')">✏️ 编辑</button>
       <button class="btn grey" onclick="delQuestion('${q.id}')">🗑️ 删除</button>
-    </div>`);
+    </div>
+    <div class="modal-foot"><button class="btn grey" onclick="closeModal()">✕ 关闭</button></div>`, q.id);
 }
 // --- 学科化 L1-L5 分层讲解（9 科各自定制 L1 提示 / L2 追问 / L3 步骤 / L4 多解工具箱） ---
 const SUBJ_LAYER = {
@@ -1707,12 +1844,12 @@ function lvlHtml(q, l) {
             : `<button class="btn ghost sm" onclick="genAnswer('${q.id}',this)">🔄 重新生成</button>`}
         </div>`;
     } else {
-      body = `<div style="font-size:13.5px;margin-bottom:8px">本题还没有详细解析。点下方按钮，<b>豆包 AI 现场生成规范解答</b>（按学科模板结构化：${SCIENCE.includes(q.subject) ? '分步解析 + 定理公式 + 易错提醒 + 替代解法，并自动代入验算' : '分点作答 + 采分点 + 原文依据 + 答题思路'}），生成后自动存入本题，以后随时可看：</div>
+      body = `<div style="font-size:13.5px;margin-bottom:8px">本题还没有详细解析。点下方按钮，<b>WorkBuddy AI 现场生成规范解答</b>（按学科模板结构化：${SCIENCE.includes(q.subject) ? '分步解析 + 定理公式 + 易错提醒 + 替代解法，并自动代入验算' : '分点作答 + 采分点 + 原文依据 + 答题思路'}），生成后自动存入本题，以后随时可看：</div>
         <button class="btn sm" onclick="genAnswer('${q.id}',this)">🤖 AI 生成详细解析</button>`;
     }
     body += `<div style="margin-top:10px;border-top:1px dashed var(--line);padding-top:8px;font-size:13.5px;line-height:1.9">🔀 <b>一题多解 · 思路工具箱（${esc(q.subject)}）：</b><br>${SL.multi}</div>`;
   } else if (l === 5) {
-    body = `巩固三件套：<br>① <b>24 小时内</b>把这道题<b>重做一遍</b>（不看答案）<br>② 完成下方「举一反三」变式题<br>③ 把「错因 + 避坑口诀」讲给家长或 AI 听（费曼模式）<br>📅 系统已按掌握度自动安排下次复习时间：<b>${q.nextReview}</b>`;
+    body = `巩固两件套：<br>① <b>24 小时内</b>把这道题<b>重做一遍</b>（不看答案）<br>② 完成下方「举一反三」变式题，对照答案自查<br>📅 系统已按掌握度自动安排下次复习时间：<b>${q.nextReview}</b>`;
   } else {
     body = SL['l' + l](q.knowledgePoint, q.errorCause || '思路');
   }
@@ -1743,7 +1880,7 @@ window.toggleLvl = btn => {
   body.style.display = open ? 'none' : 'block';
   btn.querySelector('.lv-arrow').textContent = open ? '▸' : '▾';
 };
-// L4：豆包 AI 生成详细解析（v3：响应直回答案立即渲染，不再整页刷新；支持解锁强制重生成）
+// L4：WorkBuddy AI 生成详细解析（v3：响应直回答案立即渲染，不再整页刷新；支持解锁强制重生成）
 window.genAnswer = async (id, btn, force) => {
   if (force && !confirm('该题答案已被人工确认锁定。解除锁定并让 AI 重新生成？人工修订内容将存入历史版本。')) return;
   const oldTxt = btn.textContent;
@@ -1755,7 +1892,7 @@ window.genAnswer = async (id, btn, force) => {
     if (force) body.force = true;
     const r = await api('/api/explain', 'POST', body);
     clearInterval(tick);
-    if (r.noKey) { btn.disabled = false; btn.textContent = oldTxt; return toast('未配置豆包 Key，请家长在教练室配置', 'err'); }
+    if (r.noKey) { btn.disabled = false; btn.textContent = oldTxt; return toast('未配置WorkBuddy AI Key，请家长在教练室配置', 'err'); }
     if (r.locked) { btn.disabled = false; btn.textContent = oldTxt; return toast(r.error, 'err'); }
     if (!r.ok || !r.answer) throw new Error(r.error || '生成失败');
     // 直接用响应内容更新本地并立即重渲染（N2 硬要求：生成后内容必须显示，不能只提示"已保存"）
@@ -1795,7 +1932,7 @@ window.reOcr = async (id, btn) => {
   btn.disabled = true; btn.textContent = '🤖 识别中（约 5 秒）…';
   try {
     const r = await api('/api/ocr', 'POST', { image: q.images[0] });
-    if (r.noKey) { btn.disabled = false; btn.textContent = '🤖 AI 识别图片补全文字'; return toast('未配置豆包 Key，请家长在教练室配置', 'err'); }
+    if (r.noKey) { btn.disabled = false; btn.textContent = '🤖 AI 识别图片补全文字'; return toast('未配置WorkBuddy AI Key，请家长在教练室配置', 'err'); }
     if (!r.ok || !r.text) throw new Error(r.unreadable ? '图片太模糊无法识别，请手动补录' : (r.error || '识别失败'));
     let text = r.text, hasFigure = q.hasFigure, figureDesc = q.figureDesc || '';
     const m = text.match(/【含图[：:](.+?)】/);
@@ -1814,7 +1951,7 @@ window.reviewQ = async (id, result) => {
     await loadData();
     if (r.mastered) toast('🎉 彻底消灭这道错题！+5 积分（=5 元）', 'ok');
     else toast(result === 'right' ? '掌握度提升至 ' + r.mastery + '%，继续巩固！' : '已记录，系统会加密安排复习，别灰心 💪', result === 'right' ? 'ok' : 'err');
-    closeModal(); go(S.tab);
+    closeConfirmed(); go(S.tab);
   } catch (e) { toast(e.message, 'err'); }
 };
 // v3 N5：删除错题（二次确认弹窗含题目摘要 → 软删除进回收站 → Toast 可撤销）
@@ -1862,7 +1999,7 @@ window.doDelete = async (ids, fromModal) => {
       done = r.done || 0;
       if (r.denied) toast(r.denied + ' 道因权限或归属不符未删除', 'err');
     }
-    closeModal();
+    closeConfirmed();
     S.bankManage = false; S.bankSel = new Set();
     await reloadContext();
     if (S.tab === 'bank') viewBank(); else go(S.tab);
@@ -1908,7 +2045,7 @@ window.trashRestore = async id => {
   try {
     await api('/api/trash/restore', 'POST', { id });
     await reloadContext();
-    closeModal(); viewTrash();
+    closeConfirmed(); viewTrash();
     if (S.tab === 'bank') viewBank();
     toast('已恢复到错题铺', 'ok');
   } catch (e) { toast(e.message, 'err'); }
@@ -1917,7 +2054,7 @@ window.trashPurge = async id => {
   if (!confirm('彻底删除后无法恢复，确定？')) return;
   try {
     await api('/api/trash?id=' + id, 'DELETE');
-    closeModal(); viewTrash();
+    closeConfirmed(); viewTrash();
     toast('已彻底删除', 'ok');
   } catch (e) { toast(e.message, 'err'); }
 };
@@ -1925,71 +2062,34 @@ window.trashEmpty = async () => {
   if (!confirm('清空回收站？所有已删错题将无法恢复！')) return;
   try {
     const r = await api('/api/trash/empty', 'POST', {});
-    closeModal();
+    closeConfirmed();
     toast('已清空回收站（' + (r.removed || 0) + ' 道）', 'ok');
   } catch (e) { toast(e.message, 'err'); }
 };
 window.editQuestion = id => {
   const q = findQ(id); if (!q) return;
-  S.editImgs = (q.images || []).slice(0, 4);
   openModal(`
     <button class="modal-close" onclick="closeModal()">×</button>
     <h2>✏️ 编辑错题</h2>
-    <div class="draft"><textarea id="eq-content">${esc(q.content)}</textarea>
-    <textarea id="eq-answer" placeholder="参考解析/标准答案（L4 用）" style="margin-top:8px">${esc(q.answer || '')}</textarea>
+    <div class="draft"><textarea id="eq-content" data-draft="eq-content">${esc(q.content)}</textarea>
+    <textarea id="eq-answer" data-draft="eq-answer" placeholder="参考解析/标准答案（L4 用）" style="margin-top:8px">${esc(q.answer || '')}</textarea>
     ${q.answerLocked ? `<div style="font-size:12px;color:var(--green);margin-top:4px">🔒 当前答案已人工确认锁定，AI 不会覆盖。修改保存后仍为「已确认」状态。</div>` : ''}
     ${(q.answerHistory || []).length ? `<details style="margin-top:6px"><summary style="font-size:12px;color:var(--ink-2);cursor:pointer">📜 答案历史版本（${q.answerHistory.length}）</summary>
       ${q.answerHistory.slice().reverse().map(h => `<div style="font-size:11.5px;color:var(--ink-2);border-left:2px solid var(--line);padding:4px 8px;margin-top:4px">[${esc(h.at ? h.at.slice(0, 16).replace('T', ' ') : '历史')}] ${esc(h.by || '')}：${esc((h.answer || '').slice(0, 80))}${(h.answer || '').length > 80 ? '…' : ''}</div>`).join('')}</details>` : ''}
     <div class="row">
-      <select id="eq-subject">${SUBJECTS.map(s => `<option ${s === q.subject ? 'selected' : ''}>${s}</option>`).join('')}</select>
-      <select id="eq-qtype">${QTYPES.map(s => `<option ${s === q.qtype ? 'selected' : ''}>${s}</option>`).join('')}</select>
-      <select id="eq-kp">${ALL_KP(q.subject).map(k => `<option ${k.name === q.knowledgePoint ? 'selected' : ''}>${k.name}</option>`).join('')}<option ${q.knowledgePoint === '未标注' ? 'selected' : ''}>未标注</option></select>
-      <select id="eq-cause"><option value="">错因</option>${ERROR_CAUSES.map(c => `<option ${c.v === q.errorCause ? 'selected' : ''}>${c.v}</option>`).join('')}</select>
-      <label style="font-size:12.5px">难度 <input id="eq-diff" type="number" min="1" max="5" value="${q.difficulty}" style="width:44px"></label>
-      <input id="eq-exam" type="text" placeholder="来源试卷" value="${esc(q.exam)}" style="width:140px">
+      <select id="eq-subject" data-draft="eq-subject">${SUBJECTS.map(s => `<option ${s === q.subject ? 'selected' : ''}>${s}</option>`).join('')}</select>
+      <select id="eq-qtype" data-draft="eq-qtype">${QTYPES.map(s => `<option ${s === q.qtype ? 'selected' : ''}>${s}</option>`).join('')}</select>
+      <select id="eq-kp" data-draft="eq-kp">${ALL_KP(q.subject).map(k => `<option ${k.name === q.knowledgePoint ? 'selected' : ''}>${k.name}</option>`).join('')}<option ${q.knowledgePoint === '未标注' ? 'selected' : ''}>未标注</option></select>
+      <select id="eq-cause" data-draft="eq-cause"><option value="">错因</option>${ERROR_CAUSES.map(c => `<option ${c.v === q.errorCause ? 'selected' : ''}>${c.v}</option>`).join('')}</select>
+      <label style="font-size:12.5px">难度 <input id="eq-diff" data-draft="eq-diff" type="number" min="1" max="5" value="${q.difficulty}" style="width:44px"></label>
+      <input id="eq-exam" data-draft="eq-exam" type="text" placeholder="来源试卷" value="${esc(q.exam)}" style="width:140px">
     </div>
-    <div class="row"><label style="font-size:12.5px"><input id="eq-fig" type="checkbox" ${q.hasFigure ? 'checked' : ''}> 含图</label>
-      <input id="eq-figdesc" type="text" placeholder="图形描述" value="${esc(q.figureDesc)}" style="flex:1;min-width:240px"></div>
-    <div style="margin-top:8px">
-      <div style="font-size:12.5px;color:var(--ink-2);margin-bottom:6px">📎 题图 —— 按顺序显示在题干下方（可放大、旋转、删除、追加）</div>
-      <div class="img-strip" id="eq-img-strip"></div>
-    </div>
+    <div class="row"><label style="font-size:12.5px"><input id="eq-fig" data-draft="eq-fig" type="checkbox" ${q.hasFigure ? 'checked' : ''}> 含图</label>
+      <input id="eq-figdesc" data-draft="eq-figdesc" type="text" placeholder="图形描述" value="${esc(q.figureDesc)}" style="flex:1;min-width:240px"></div>
     ${S.user.role === 'admin' ? `<div class="row" style="align-items:center;gap:8px"><b style="font-size:12.5px">👧👦 归属学生：</b>
       <select id="eq-owner">${(S.users || []).map(u => `<option value="${u.id}" ${u.id === q.userId ? 'selected' : ''}>${esc(nick(u.name))}${u.role === 'admin' ? '（家长）' : ''}</option>`).join('')}</select>
       <span style="font-size:12px;color:var(--ink-2)">改派后题目进入所选学生的错题簿</span></div>` : ''}
-    <div style="text-align:right;margin-top:10px"><button class="btn" onclick="saveEdit('${q.id}')">保存</button></div></div>`);
-  renderEditImgs();
-};
-// 编辑弹窗内的题图管理：先在 S.editImgs 里改，点保存才写库
-function renderEditImgs() {
-  const el = $('#eq-img-strip'); if (!el) return;
-  const imgs = S.editImgs || [];
-  el.innerHTML = imgs.map((im, i) => `<div class="img-cell"><img src="${im}" title="点击放大 / 旋转" onclick="openLightbox(S.editImgs,${i},{onReplace:(k,u)=>{S.editImgs[k]=u;renderEditImgs();}})">
-      <button class="ic rot" title="顺时针旋转 90°（点保存后生效）" onclick="event.stopPropagation();editImgRotate(${i})">↻</button>
-      <button class="ic del" title="删除这张" onclick="event.stopPropagation();editImgDel(${i})">×</button></div>`).join('') +
-    (imgs.length < 4 ? `<button class="img-add" title="补一张图" onclick="editAddImg()">＋<span>补图</span></button>` : '');
-}
-window.editImgRotate = async i => {
-  if (!S.editImgs || !S.editImgs[i]) return;
-  try { S.editImgs[i] = await rotateImg(S.editImgs[i], 90); renderEditImgs(); }
-  catch (e) { toast(e.message, 'err'); }
-};
-window.editImgDel = i => { if (!S.editImgs) return; S.editImgs.splice(i, 1); renderEditImgs(); };
-window.editAddImg = () => {
-  const inp = document.createElement('input'); inp.type = 'file'; inp.accept = 'image/*'; inp.multiple = true;
-  inp.onchange = async () => {
-    const files = Array.from(inp.files || []); if (!files.length) return;
-    try {
-      for (const f of files) {
-        if ((S.editImgs || []).length >= 4) { toast('单题最多 4 张图', 'err'); break; }
-        S.editImgs.push(await readImgFile(f));
-      }
-      const cb = $('#eq-fig'); if (cb) cb.checked = true; // 补了图自然就是含图题
-      renderEditImgs();
-      toast('已加入，点「保存」后生效', 'ok');
-    } catch (e) { toast(e.message || '补图失败', 'err'); }
-  };
-  inp.click();
+    <div style="text-align:right;margin-top:10px"><button class="btn" onclick="saveEdit('${q.id}')">保存</button></div></div>`, q.id);
 };
 window.saveEdit = async id => {
   const cause = $('#eq-cause').value, c = ERROR_CAUSES.find(x => x.v === cause);
@@ -1997,16 +2097,16 @@ window.saveEdit = async id => {
     content: $('#eq-content').value, answer: $('#eq-answer').value, subject: $('#eq-subject').value,
     qtype: $('#eq-qtype').value, knowledgePoint: $('#eq-kp').value, errorCause: cause,
     isFalse: c ? c.falseErr : false, difficulty: +$('#eq-diff').value, exam: $('#eq-exam').value,
-    hasFigure: $('#eq-fig').checked, figureDesc: $('#eq-figdesc').value,
-    images: (S.editImgs || []).slice(0, 4)
+    hasFigure: $('#eq-fig').checked, figureDesc: $('#eq-figdesc').value
   };
   const ownerSel = $('#eq-owner');
   if (ownerSel) body.userId = ownerSel.value; // 家长改派归属学生
   await api('/api/questions?id=' + id, 'PUT', body);
-  await reloadContext(); closeModal(); openQuestion(id); toast('已保存', 'ok');
+  clearDrafts(id);
+  await reloadContext(); closeConfirmed(); openQuestion(id); toast('已保存', 'ok');
 };
 
-// --- 费曼语音输入（本地录音 → 豆包 ASR → 文本框） ---
+// --- 费曼语音输入（本地录音 → WorkBuddy AI → 文本框） ---
 window.feynmanVoice = async btn => {
   if (VoiceRec.active) {
     btn.textContent = '⏳ 识别中…';
@@ -2047,12 +2147,12 @@ window.feynmanJudge = async (id, appeal) => {
     const body = { id, text };
     if (appeal) { body.appeal = true; body.appealNote = S._appealNote || ''; }
     const r = await api('/api/feynman/judge', 'POST', body);
-    if (r.noKey) { box.innerHTML = ''; return toast('未配置豆包 Key，请家长在教练室配置', 'err'); }
+    if (r.noKey) { box.innerHTML = ''; return toast('未配置WorkBuddy AI Key，请家长在教练室配置', 'err'); }
     if (!r.ok) throw new Error(r.error || '评判失败');
     if (r.unclear) { box.innerHTML = `<div class="insight">🎤 ${esc(r.message)}</div>`; return; }
     S.feynmanBest[S.user.id] = Math.max(S.feynmanBest[S.user.id] || 0, r.score);
     localStorage.setItem('tp_feynman', JSON.stringify(S.feynmanBest));
-    renderFeynmanResult(q, r);
+    clearDrafts(id); renderFeynmanResult(q, r);
   } catch (e) {
     box.innerHTML = `<div style="font-size:12.5px;color:var(--red);padding:6px">评判失败：${esc(e.message)} <a href="javascript:void(0)" onclick="feynmanJudge('${id}')">重试</a></div>`;
   }
@@ -2122,19 +2222,20 @@ function variantsHtml(q) {
   const srcLabel = x => (x.exam ? '📄 ' + x.exam : (x.source && x.source !== '手动' ? x.source : '铺内录入')) + ' · ' + (x.createdAt || '').slice(0, 10);
   return `
     ${same.length ? `<div style="font-size:13px;margin-bottom:6px"><b>🎯 铺内同考点错题 ${same.length} 道：</b></div>` +
-      same.map(x => `<div class="q-card" onclick="closeModal();openQuestion('${x.id}')" style="margin-bottom:8px"><div class="q-content">${richText((x.content || '').slice(0, 120))}${(x.content || '').length > 120 ? '…' : ''}</div>
+      same.map(x => `<div class="q-card" onclick="closeConfirmed();openQuestion('${x.id}')" style="margin-bottom:8px"><div class="q-content">${richText((x.content || '').slice(0, 120))}${(x.content || '').length > 120 ? '…' : ''}</div>
         <div class="q-meta"><span class="tag grey">${esc(x.qtype)}</span><span class="tag grey">${esc(srcLabel(x))}</span><span class="tag ${x.status === 'mastered' ? 'green' : 'gold'}">${x.status === 'mastered' ? '已消灭' : '掌握度' + x.mastery + '%'}</span></div></div>`).join('') : ''}
     <div style="margin-top:10px;border-top:1px dashed var(--line);padding-top:10px">
       <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:6px">
-        <b style="font-size:13.5px">🤖 举一反三 · 平台直接出题作答</b>
+        <b style="font-size:13.5px">🤖 举一反三 · 同考点仿真题（含详尽答案 · 自查自练）</b>
         ${pr.total ? `<span id="var-stats" class="tag ${pr.streak >= 3 ? 'green' : 'grey'}">本考点已练 ${pr.total} 题 · 正确率 ${pr.rate}% · 连对 ${pr.streak}${pr.streak >= 3 ? ' 🎉已过关' : ''}</span>` : '<span id="var-stats"></span>'}
       </div>
-      <div style="font-size:12px;color:var(--ink-2);margin-bottom:8px">练习题由 AI 按本题考点现场生成（基础巩固 → 变式提升 → 综合拓展），作答后立即判定对错，答错可一键入铺形成闭环。</div>
+      <div style="font-size:12px;color:var(--ink-2);margin-bottom:8px">练习题由 AI 按本题考点现场生成（基础巩固 → 变式提升 → 综合拓展），按原题题型出题、原题含图则必含图，附答案、解析、题目来源与正确度，可打印后自行作答、对照答案自查。</div>
       <div id="variant-list">${(q.variants || []).length ? variantListHtml(q) : ''}</div>
       ${(q.variants || []).length ? `
       <div style="margin-top:8px;display:flex;gap:8px" class="no-print">
         <button class="btn sm" onclick="genVariants('${q.id}',3,this)">🔄 换一批（3 道）</button>
         <button class="btn ghost sm" onclick="genVariants('${q.id}',1,this)">➕ 再来一题</button>
+        ${(VAR_BATCH[q.id] || []).filter(Boolean).length ? `<button class="btn sm" onclick="downloadVariantPdf('${q.id}')">📄 汇总下载 PDF（本次 ${(VAR_BATCH[q.id] || []).filter(Boolean).length} 道 · 可打印作答）</button>` : ''}
       </div>` : `
       <div class="var-empty no-print">
         <div style="font-size:13px;color:var(--ink-2);margin-bottom:10px">还没有练习题。让 AI 现场出 <b>3 道</b>：基础巩固 → 变式提升 → 综合拓展 各 1 道，逐题生成、出好一道显示一道。</div>
@@ -2148,6 +2249,57 @@ const LV_COLOR = { '基础巩固': 'green', '变式提升': 'gold', '综合拓�
 // 统一图形渲染器（v2.2 BUG-1/3：结构化图形规格 → 前端 SVG，全学科复用同一套）
 // 画布 300×240，y 向下；坐标类图形自动定标。渲染失败返回 '' 走降级
 // =====================================================
+// v3.3 通用标签避让：围绕锚点的 8 方位 × 3 档半径候选位，避开障碍（线段 seg / 矩形 box / 已放置标签），
+// 全部碰撞时引线外置到画布上/下边缘。obstacles 元素：{seg:[x1,y1,x2,y2]} 或 {x1,y1,x2,y2}
+function estTextW(t, size) {
+  let w = 0;
+  for (const ch of String(t)) w += (/[⺀-鿿豈-﫿＀-￯°Ωμ₀₁₂₃₄₅₆₇₈₉]/.test(ch) ? 1 : 0.55) * size;
+  return Math.max(w, 8) * 1.12;
+}
+function splitLabel(t) {
+  t = String(t || '');
+  if (t.length <= 8) return [t];
+  for (const sep of ['=', '（', '(']) { const i = t.indexOf(sep); if (i >= 3) return [t.slice(0, i), t.slice(i)]; }
+  if (t.length > 14) return [t.slice(0, 13) + '…'];
+  const mid = Math.ceil(t.length / 2); return [t.slice(0, mid), t.slice(mid)];
+}
+function boxHit(a, b) { return a.x1 < b.x2 && a.x2 > b.x1 && a.y1 < b.y2 && a.y2 > b.y1; }
+function segBoxHit(seg, box) {
+  const inB = (x, y) => x >= box.x1 && x <= box.x2 && y >= box.y1 && y <= box.y2;
+  if (inB(seg[0], seg[1]) || inB(seg[2], seg[3])) return true;
+  for (let i = 1; i < 10; i++) { const x = seg[0] + (seg[2] - seg[0]) * i / 10, y = seg[1] + (seg[3] - seg[1]) * i / 10; if (inB(x, y)) return true; }
+  return false;
+}
+function placeLabel(text, cx, cy, obstacles) {
+  const lines = splitLabel(text);
+  const size = lines.length > 1 ? 9.5 : 11;
+  const w = Math.max.apply(null, lines.map(l => estTextW(l, size)));
+  const h = lines.length * (size + 2.5);
+  const mk = (x, y) => ({ x1: x - w / 2 - 2, y1: y - h / 2 - 1, x2: x + w / 2 + 2, y2: y + h / 2 + 1 });
+  const dirs = [[0, 1], [1, 0], [-1, 0], [0, -1], [1, 1], [-1, 1], [1, -1], [-1, -1]];
+  const radii = [20, 26, 32];
+  let best = null;
+  for (const r of radii) for (const d of dirs) {
+    const x = cx + d[0] * r, y = cy + d[1] * r * 0.85;
+    const box = mk(x, y);
+    let score = r * 0.1;
+    if (box.x1 < 4 || box.x2 > 296 || box.y1 < 8 || box.y2 > 232) score += 50;
+    for (const ob of obstacles) { if (ob.seg ? segBoxHit(ob.seg, box) : boxHit(box, ob)) score += 100; }
+    if (!best || score < best.score) best = { x, y, score, w, h, lines, size };
+  }
+  if (best.score >= 100) { // 全部碰撞 → 引线外置到最近水平边缘，并避开已放标签
+    const ey = cy < 120 ? 16 : 224;
+    let ex = Math.min(Math.max(cx, 8 + w / 2), 292 - w / 2);
+    const box = mk(ex, ey); let tries = 0;
+    while (obstacles.some(ob => !ob.seg && boxHit(box, ob)) && tries++ < 8) {
+      ex += (tries % 2 ? 1 : -1) * Math.ceil(tries / 2) * 22;
+      ex = Math.min(Math.max(ex, 8 + w / 2), 292 - w / 2);
+      const nb = mk(ex, ey); box.x1 = nb.x1; box.x2 = nb.x2; box.y1 = nb.y1; box.y2 = nb.y2;
+    }
+    return { x: ex, y: ey, w, h, lines, size, leader: [cx, cy] };
+  }
+  return best;
+}
 let _figUid = 0;
 function figSvg(fig, scale) {
   try {
@@ -2192,18 +2344,29 @@ function figInner(fig) {
     }));
     (fig.right_angle || []).forEach(v => {
       const p = P[v]; if (!pt(p)) return;
-      const nb = (fig.segments || []).filter(sg => sg[0] === v || sg[1] === v).map(sg => P[sg[0] === v ? 1 : 0]).filter(pt);
+      const nb = (fig.segments || []).filter(sg => sg[0] === v || sg[1] === v).map(sg => P[sg[sg[0] === v ? 1 : 0]]).filter(pt);
       if (nb.length < 2) return;
       const u1 = norm(nb[0][0] - p[0], nb[0][1] - p[1]), u2 = norm(nb[1][0] - p[0], nb[1][1] - p[1]), r = 12;
       s += `<path d="M${p[0] + u1[0] * r},${p[1] + u1[1] * r} L${p[0] + u1[0] * r + u2[0] * r},${p[1] + u1[1] * r + u2[1] * r} L${p[0] + u2[0] * r},${p[1] + u2[1] * r}" fill="none" stroke="#444" stroke-width="1.2"/>`;
     });
     Object.entries(fig.angle_values || {}).forEach(([v, val]) => {
       const p = P[v]; if (!pt(p)) return;
-      const nb = (fig.segments || []).filter(sg => sg[0] === v || sg[1] === v).map(sg => P[sg[0] === v ? 1 : 0]).filter(pt);
+      const nb = (fig.segments || []).filter(sg => sg[0] === v || sg[1] === v).map(sg => P[sg[sg[0] === v ? 1 : 0]]).filter(pt);
       if (nb.length < 2) return;
       const a1 = Math.atan2(nb[0][1] - p[1], nb[0][0] - p[0]), a2 = Math.atan2(nb[1][1] - p[1], nb[1][0] - p[0]), r = 22;
       s += `<path d="M${p[0] + Math.cos(a1) * r},${p[1] + Math.sin(a1) * r} A${r},${r} 0 0 ${a2 > a1 ? 1 : 0} ${p[0] + Math.cos(a2) * r},${p[1] + Math.sin(a2) * r}" fill="none" stroke="#c2305a" stroke-width="1.2"/>`;
       const am = (a1 + a2) / 2; s += T(p[0] + Math.cos(am) * (r + 13), p[1] + Math.sin(am) * (r + 13) + 4, val + '°', { size: 11, fill: '#c2305a' });
+    });
+    // v3.3 编号角（∠1/∠3 等）：角弧 + 弧内红字编号，带 value 时弧外补度数
+    (fig.angle_nums || []).forEach(an => {
+      const p = P[an.at]; if (!pt(p)) return;
+      const nb = (fig.segments || []).filter(sg => sg[0] === an.at || sg[1] === an.at).map(sg => P[sg[sg[0] === an.at ? 1 : 0]]).filter(pt);
+      if (nb.length < 2) return;
+      const a1 = Math.atan2(nb[0][1] - p[1], nb[0][0] - p[0]), a2 = Math.atan2(nb[1][1] - p[1], nb[1][0] - p[0]), r = 20;
+      s += `<path d="M${p[0] + Math.cos(a1) * r},${p[1] + Math.sin(a1) * r} A${r},${r} 0 0 ${a2 > a1 ? 1 : 0} ${p[0] + Math.cos(a2) * r},${p[1] + Math.sin(a2) * r}" fill="none" stroke="#c2305a" stroke-width="1.2"/>`;
+      const am = (a1 + a2) / 2;
+      s += T(p[0] + Math.cos(am) * (r + 12), p[1] + Math.sin(am) * (r + 12) + 4, '∠' + an.num, { size: 11, fill: '#c2305a', bold: 1 });
+      if (an.value != null && an.value !== '') s += T(p[0] + Math.cos(am) * (r + 27), p[1] + Math.sin(am) * (r + 27) + 4, an.value + '°', { size: 10, fill: '#c2305a' });
     });
     Object.keys(P).forEach(k => {
       if (!inBox(P[k])) return;
@@ -2262,45 +2425,81 @@ function figInner(fig) {
   }
   if (fig.type === 'circuit') {
     let s = '';
-    (fig.wires || []).forEach(w => { if (w.length === 4 && w.every(num)) s += L(w[0], w[1], w[2], w[3], { w: 1.8 }); });
-    (fig.components || []).forEach(cp => {
-      if (!num(cp.x) || !num(cp.y)) return;
-      const v = cp.dir === 'v', g = (inner) => `<g transform="translate(${cp.x},${cp.y})${v ? ' rotate(90)' : ''}">${inner}</g>`;
-      const lb = T(0, v ? -16 : 26, cp.label || '', { size: 11, fill: '#1F4E79' });
-      if (cp.kind === 'battery') s += g(L(-14, 0, -5, 0, { w: 1.8 }) + L(5, 0, 14, 0, { w: 1.8 }) + L(-5, -10, -5, 10, { w: 3 }) + L(5, -4, 5, 4, { w: 1.4 })) + T(cp.x, cp.y + (v ? 0 : 26), cp.label || '', { size: 11, fill: '#1F4E79' });
-      else if (cp.kind === 'resistor') s += g(L(-18, 0, -9, 0, { w: 1.8 }) + `<rect x="-9" y="-6" width="18" height="12" fill="#fff" stroke="#444" stroke-width="1.6"/>` + L(9, 0, 18, 0, { w: 1.8 })) + T(cp.x, cp.y + (v ? 14 : 24), cp.label || '', { size: 11, fill: '#1F4E79' });
-      else if (cp.kind === 'bulb') s += g(L(-16, 0, -9, 0, { w: 1.8 }) + C(0, 0, 9, { w: 1.6 }) + L(-6, -6, 6, 6, { w: 1.2 }) + L(-6, 6, 6, -6, { w: 1.2 }) + L(9, 0, 16, 0, { w: 1.8 })) + T(cp.x, cp.y + (v ? 14 : 26), cp.label || '', { size: 11, fill: '#1F4E79' });
-      else if (cp.kind === 'ammeter' || cp.kind === 'voltmeter') s += g(L(-16, 0, -10, 0, { w: 1.8 }) + C(0, 0, 10, { w: 1.6 }) + T(0, 4, cp.kind === 'ammeter' ? 'A' : 'V', { bold: 1, size: 12 }) + L(10, 0, 16, 0, { w: 1.8 })) + T(cp.x, cp.y + (v ? 16 : 28), cp.label || '', { size: 11, fill: '#1F4E79' });
-      else if (cp.kind === 'switch') s += g(L(-16, 0, -6, 0, { w: 1.8 }) + DOT(-6, 0) + DOT(6, 0) + L(-6, 0, 6, -10, { w: 1.6 }) + L(6, 0, 16, 0, { w: 1.8 })) + T(cp.x, cp.y + (v ? 14 : 24), cp.label || '', { size: 11, fill: '#1F4E79' });
-      else s += g(C(0, 0, 5, { fill: '#999' })) + T(cp.x, cp.y + 18, cp.label || '', { size: 10 });
+    const wires = (fig.wires || []).filter(w => w.length === 4 && w.every(num));
+    wires.forEach(w => { s += L(w[0], w[1], w[2], w[3], { w: 1.8 }); });
+    // v3.3 障碍收集：导线线段 + 元件包围盒（按种类/方向/节数估算）+ 已放置标签，标签统一走 placeLabel 避让
+    const obstacles = wires.map(w => ({ seg: w }));
+    const comps = (fig.components || []).filter(cp => num(cp.x) && num(cp.y));
+    const halfL = cp => cp.kind === 'battery' ? (((cp.cells === 2 || cp.cells === 3) ? cp.cells : 1) * 10 + 14) : 20;
+    comps.forEach(cp => {
+      const hl = halfL(cp), v = cp.dir === 'v';
+      obstacles.push(v ? { x1: cp.x - 14, y1: cp.y - hl, x2: cp.x + 14, y2: cp.y + hl } : { x1: cp.x - hl, y1: cp.y - 13, x2: cp.x + hl, y2: cp.y + 13 });
     });
+    const putLabel = (text, x, y, fill) => {
+      if (!text) return '';
+      const pl = placeLabel(text, x, y, obstacles);
+      obstacles.push({ x1: pl.x - pl.w / 2 - 2, y1: pl.y - pl.h / 2 - 1, x2: pl.x + pl.w / 2 + 2, y2: pl.y + pl.h / 2 + 1 });
+      return (pl.leader ? L(pl.leader[0], pl.leader[1], pl.x, pl.y, { w: 0.8, stroke: '#9db4c8' }) : '')
+        + pl.lines.map((ln, i) => T(pl.x, pl.y + (i - (pl.lines.length - 1) / 2) * (pl.size + 2.5) + 3.5, ln, { size: pl.size, fill: fill || '#1F4E79' })).join('');
+    };
+    comps.forEach(cp => {
+      const v = cp.dir === 'v', g = (inner) => `<g transform="translate(${cp.x},${cp.y})${v ? ' rotate(90)' : ''}">${inner}</g>`;
+      if (cp.kind === 'battery') {
+        const cells = (cp.cells === 2 || cp.cells === 3) ? cp.cells : 1;
+        let plates = '';
+        for (let i = 0; i < cells; i++) { const ox = -(cells * 10) + 10 + i * 20; plates += L(ox - 5, -10, ox - 5, 10, { w: 3 }) + L(ox + 5, -4, ox + 5, 4, { w: 1.4 }); }
+        const ext = cells * 10 + 4;
+        s += g(L(-ext - 8, 0, -ext, 0, { w: 1.8 }) + L(ext, 0, ext + 8, 0, { w: 1.8 }) + plates);
+      }
+      else if (cp.kind === 'resistor') s += g(L(-18, 0, -9, 0, { w: 1.8 }) + `<rect x="-9" y="-6" width="18" height="12" fill="#fff" stroke="#444" stroke-width="1.6"/>` + L(9, 0, 18, 0, { w: 1.8 }));
+      else if (cp.kind === 'bulb') s += g(L(-16, 0, -9, 0, { w: 1.8 }) + C(0, 0, 9, { w: 1.6 }) + L(-6, -6, 6, 6, { w: 1.2 }) + L(-6, 6, 6, -6, { w: 1.2 }) + L(9, 0, 16, 0, { w: 1.8 }));
+      else if (cp.kind === 'ammeter' || cp.kind === 'voltmeter') s += g(L(-16, 0, -10, 0, { w: 1.8 }) + C(0, 0, 10, { w: 1.6 }) + T(0, 4, cp.kind === 'ammeter' ? 'A' : 'V', { bold: 1, size: 12 }) + L(10, 0, 16, 0, { w: 1.8 }));
+      else if (cp.kind === 'switch') s += g(L(-16, 0, -6, 0, { w: 1.8 }) + DOT(-6, 0) + DOT(6, 0) + L(-6, 0, 6, -10, { w: 1.6 }) + L(6, 0, 16, 0, { w: 1.8 }));
+      else s += g(C(0, 0, 5, { fill: '#999' }));
+      s += putLabel(cp.label, cp.x, cp.y);
+    });
+    (fig.notes || []).forEach(n => { if (num(n.x) && num(n.y)) s += putLabel(String(n.text || '').slice(0, 14), n.x, n.y, '#555'); });
     return s;
   }
   if (fig.type === 'force') {
     const b = fig.body || { x: 150, y: 120 }; if (!pt([b.x, b.y])) return '';
     let s = `<rect x="${b.x - 26}" y="${b.y - 16}" width="52" height="32" rx="4" fill="#fdf3e3" stroke="#444" stroke-width="1.5"/>`;
     if (fig.bodyLabel) s += T(b.x, b.y + 4, fig.bodyLabel, { size: 11 });
+    // v3.3 力标签走 placeLabel 避让（障碍：物体矩形 + 各力线段 + 已放标签）
+    const fObs = [{ x1: b.x - 28, y1: b.y - 18, x2: b.x + 28, y2: b.y + 18 }];
     (fig.forces || []).forEach(f => {
       const rad = -(+f.deg || 0) * Math.PI / 180, len = +f.len || 60;
       const ex = b.x + Math.cos(rad) * len, ey = b.y + Math.sin(rad) * len;
       s += L(b.x, b.y, ex, ey, { w: 2, stroke: '#c2305a', arrow: 1 });
-      s += T(ex + Math.cos(rad) * 12, ey + Math.sin(rad) * 12 + 4, f.label || '', { size: 11, fill: '#c2305a', bold: 1 });
+      fObs.push({ seg: [b.x, b.y, ex, ey] });
+      if (f.label) {
+        const pl = placeLabel(f.label, ex + Math.cos(rad) * 10, ey + Math.sin(rad) * 10, fObs);
+        fObs.push({ x1: pl.x - pl.w / 2 - 2, y1: pl.y - pl.h / 2 - 1, x2: pl.x + pl.w / 2 + 2, y2: pl.y + pl.h / 2 + 1 });
+        s += pl.lines.map((ln, i) => T(pl.x, pl.y + (i - (pl.lines.length - 1) / 2) * (pl.size + 2.5) + 3.5, ln, { size: pl.size, fill: '#c2305a', bold: 1 })).join('');
+      }
     });
     return s;
   }
   if (fig.type === 'light') {
     let s = '';
+    // v3.3 先渲染本体并收集障碍（镜面/法线线段、透镜盒、光线线段），标签最后统一走 placeLabel
+    const lObs = [], lLabels = [];
     (fig.elements || []).forEach(el => {
       const v = el.dir !== 'h', x = el.x || 150, y = el.y || 120, h = 60;
-      if (el.kind === 'mirror') { s += v ? L(x, y - h, x, y + h, { w: 3 }) : L(x - h, y, x + h, y, { w: 3 }); for (let i = -4; i <= 4; i++) s += v ? L(x, y + i * 13, x + 8, y + i * 13 + 7, { w: 1 }) : L(x + i * 13, y, x + i * 13 + 7, y + 8, { w: 1 }); }
-      else if (el.kind === 'lens') s += `<ellipse cx="${x}" cy="${y}" rx="${v ? 6 : 40}" ry="${v ? 40 : 6}" fill="#e8f1fd" stroke="#3b6bb5" stroke-width="1.6"/>`;
-      else if (el.kind === 'normal') s += v ? L(x - 70, y, x + 70, y, { dash: 1 }) : L(x, y - 70, x, y + 70, { dash: 1 });
-      if (el.label) s += T(x + (v ? 10 : 0), y + (v ? 4 : -8), el.label, { size: 10, anchor: v ? 'start' : 'middle' });
+      if (el.kind === 'mirror') { s += v ? L(x, y - h, x, y + h, { w: 3 }) : L(x - h, y, x + h, y, { w: 3 }); for (let i = -4; i <= 4; i++) s += v ? L(x, y + i * 13, x + 8, y + i * 13 + 7, { w: 1 }) : L(x + i * 13, y, x + i * 13 + 7, y + 8, { w: 1 }); lObs.push({ seg: v ? [x, y - h, x, y + h] : [x - h, y, x + h, y] }); }
+      else if (el.kind === 'lens') { s += `<ellipse cx="${x}" cy="${y}" rx="${v ? 6 : 40}" ry="${v ? 40 : 6}" fill="#e8f1fd" stroke="#3b6bb5" stroke-width="1.6"/>`; lObs.push({ x1: x - (v ? 9 : 42), y1: y - (v ? 42 : 9), x2: x + (v ? 9 : 42), y2: y + (v ? 42 : 9) }); }
+      else if (el.kind === 'normal') { s += v ? L(x - 70, y, x + 70, y, { dash: 1 }) : L(x, y - 70, x, y + 70, { dash: 1 }); lObs.push({ seg: v ? [x - 70, y, x + 70, y] : [x, y - 70, x, y + 70] }); }
+      if (el.label) lLabels.push({ text: el.label, x, y, fill: '#333' });
     });
     (fig.rays || []).forEach(r => {
       const pts = (r.points || []).filter(pt); if (pts.length < 2) return;
-      for (let i = 0; i < pts.length - 1; i++) s += L(pts[i][0], pts[i][1], pts[i + 1][0], pts[i + 1][1], { w: 1.8, stroke: r.color || '#d98a00', arrow: r.arrow && i === pts.length - 2 ? 1 : 0 });
-      if (r.label) s += T(pts[0][0] + 6, pts[0][1] - 6, r.label, { size: 10, anchor: 'start', fill: r.color || '#d98a00' });
+      for (let i = 0; i < pts.length - 1; i++) { s += L(pts[i][0], pts[i][1], pts[i + 1][0], pts[i + 1][1], { w: 1.8, stroke: r.color || '#d98a00', arrow: r.arrow && i === pts.length - 2 ? 1 : 0 }); lObs.push({ seg: [pts[i][0], pts[i][1], pts[i + 1][0], pts[i + 1][1]] }); }
+      if (r.label) lLabels.push({ text: r.label, x: pts[0][0] + 6, y: pts[0][1] - 6, fill: r.color || '#d98a00' });
+    });
+    lLabels.forEach(lb => {
+      const pl = placeLabel(lb.text, lb.x, lb.y, lObs);
+      lObs.push({ x1: pl.x - pl.w / 2 - 2, y1: pl.y - pl.h / 2 - 1, x2: pl.x + pl.w / 2 + 2, y2: pl.y + pl.h / 2 + 1 });
+      s += pl.lines.map((ln, i) => T(pl.x, pl.y + (i - (pl.lines.length - 1) / 2) * (pl.size + 2.5) + 3.5, ln, { size: Math.min(pl.size, 10.5), fill: lb.fill })).join('');
     });
     return s;
   }
@@ -2366,12 +2565,29 @@ function figInner(fig) {
   return '';
 }
 function norm(x, y) { const l = Math.hypot(x, y) || 1; return [x / l, y / l]; }
-// 题目卡片里的图形块：渲染失败 → 「图形加载失败，点击重试」+「改用文字版题干」
+// v5.0：题干图引用词识别（与后端 server.js FIG_REF_RE 保持一致）——用于判断"有如图却无图"的高危状态
+const FIG_REF_RE = /(如图|下图|上图|图中|如图所示|见图|读图|识图|右图|左图)/;
+// 题目卡片里的图形块
+// v5.0 关键修复：原实现在SVG 渲染失败时用 setTimeout **静默** 调用 useTextAlt 偷偷把题干换成文字版，
+//   用户完全无感，只觉得"图怎么不见了" —— 这是"平台里不显示图"的直接观感原因。
+//   现改为：永不偷换题干。三种状态显式呈现（有图 / 有图但渲染失败 / 无图但有文字版），并提供补图入口。
 function figureBlock(v) {
+  const hasAlt = !!(v.textAlt && String(v.textAlt).trim());
+  const altBtn = hasAlt ? `<a href="javascript:void(0)" onclick="useTextAlt('${v.vid}')">改用文字版题干</a>` : '';
+  const regenBtn = `<a href="javascript:void(0)" onclick="regenFigure('${v.vid}')">为这道题重新生成配图</a>`;
+  const refWord = FIG_REF_RE.test(v.content || '');
+  const warn = Array.isArray(v.figWarn) && v.figWarn.length
+    ? `<div style="margin-top:8px;padding:5px 9px;background:#fff7e6;border:1px solid #f0c36d;border-radius:6px;font-size:12px;color:#9a6a00;line-height:1.6">⚠ 图形可能有误（${esc(String(v.figWarn[0]))}），请结合题干文字判断 ｜ ${altBtn ? altBtn + ' ｜ ' : ''}${regenBtn}</div>`
+    : '';
   const svg = v.figure ? figSvg(v.figure) : '';
-  if (svg) return `<div style="margin-top:8px;cursor:zoom-in" title="点击放大图形" onclick="maxFigure('${v.vid}')">${svg}</div>`;
-  if (v.figure) return `<div style="margin-top:8px;font-size:12.5px;color:var(--red)">⚠️ 图形加载失败，<a href="javascript:void(0)" onclick="retryFigure('${v.vid}')">点击重试</a>${v.textAlt ? ` ｜ <a href="javascript:void(0)" onclick="useTextAlt('${v.vid}')">改用文字版题干</a>` : ''}</div>`;
-  return '';
+  if (svg) return warn + `<div style="margin-top:${warn ? 4 : 8}px;cursor:zoom-in" title="点击放大图形" onclick="maxFigure('${v.vid}')">${svg}</div>`;
+  // ① 有 figure 但渲染失败 → 题干保持原样（绝不偷换），明确告知 + 补图按钮
+  if (v.figure) return warn + `<div style="margin-top:8px;padding:6px 10px;background:#fff4f4;border:1px solid #e8a0a0;border-radius:6px;font-size:12px;color:#a33;line-height:1.7">⚠️ 图形无法渲染（图形数据异常），<b>题干保持原样未改动</b>。${altBtn ? altBtn + ' ｜ ' : ''}${regenBtn}</div>`;
+  // ② 无 figure 但有 textAlt → 告知可补图
+  if (hasAlt) return warn + `<div style="margin-top:8px;padding:5px 9px;background:#eef4fd;border:1px solid #b8cdea;border-radius:6px;font-size:12px;color:#3b6bb5">🖼 本题暂无配图（可先按文字版作答）｜ ${regenBtn}</div>`;
+  // ③ 无 figure 无 textAlt，但题干提到「如图」→ 红色警示（这才是真问题）
+  if (refWord) return `<div style="margin-top:8px;padding:6px 10px;background:#fff4f4;border:1px solid #e8a0a0;border-radius:6px;font-size:12px;color:#a33;line-height:1.7">⚠️ 题干提到"如图"但既无图形也无文字版说明，建议重新生成配图 ｜ ${regenBtn}</div>`;
+  return warn;
 }
 window.maxFigure = vid => {
   const v = findVar(vid); if (!v || !v.figure) return;
@@ -2381,13 +2597,47 @@ window.maxFigure = vid => {
 window.retryFigure = vid => {
   const el = $('#vfig-' + vid); const v = findVar(vid); if (!el || !v) return;
   el.innerHTML = figureBlock(v);
-  if (!figSvg(v.figure || {})) toast('图形数据无法渲染，可点「换一批」重新生成', 'err');
+  if (!figSvg(v.figure || {})) toast('图形数据仍无法渲染，可点上方「为这道题重新生成配图」让 AI 重出一份', 'err');
 };
-window.useTextAlt = vid => {
+// v5.0 新增：为单道题重新生成配图（调 POST /api/variants/figure，只重出图不重出题）
+window.regenFigure = async vid => {
+  const v = findVar(vid); if (!v) return;
+  let qid = '';
+  for (const q of (S.data.questions || [])) if ((q.variants || []).some(x => x.vid === vid)) { qid = q.id; break; }
+  if (!qid) return toast('找不到这道题所属的错题', 'err');
+  const el = $('#vfig-' + vid);
+  const old = el ? el.innerHTML : '';
+  if (el) el.innerHTML = '<div style="font-size:12.5px;color:var(--ink-2)">🎨 正在为这道题重新生成配图…（约 10-40 秒）</div>';
+  try {
+    const r = await api('/api/variants/figure', 'POST', { id: qid, vid, force: true });
+    if (r.noKey) { if (el) el.innerHTML = old; return toast('未配置WorkBuddy AI Key，请家长在教练室配置', 'err'); }
+    if (!r.ok) {
+      if (el) el.innerHTML = old;
+      const wait = r.failKind === 'limit' ? `（约 ${Math.ceil((r.retryAfterMs || 60000) / 1000)} 秒后可再试）` : '';
+      return toast('配图生成失败：' + (r.error || '未知错误') + wait, 'err');
+    }
+    if (r.figure) v.figure = r.figure;
+    if (r.textAlt) v.textAlt = r.textAlt;
+    v.figWarn = r.figWarn || [];
+    if (el) el.innerHTML = figureBlock(v);
+    toast(r.skipped ? '这道题已有有效图形，未重复生成' : '已为这道题重新生成配图', 'ok');
+  } catch (e) { if (el) el.innerHTML = old; toast('配图生成失败：' + e.message, 'err'); }
+};
+// v5.0：切换文字版题干前先存原题干，并提供「切回原题干」——原实现不可逆，且是静默调用
+window.useTextAlt = (vid, quiet) => {
   const v = findVar(vid); if (!v || !v.textAlt) return;
+  if (v.__origContent === undefined) v.__origContent = v.content;
   const body = $('#vc-' + vid + ' .v-body');
-  if (body) { body.innerHTML = esc(v.textAlt).replace(/\n/g, '<br>'); toast('已切换为文字版题干', 'ok'); }
-  const fe = $('#vfig-' + vid); if (fe) fe.innerHTML = '';
+  if (body) { body.innerHTML = esc(v.textAlt).replace(/\n/g, '<br>'); if (!quiet) toast('已切换为文字版题干', 'ok'); }
+  const fe = $('#vfig-' + vid);
+  if (fe) fe.innerHTML = figureBlock(v) + `<div style="margin-top:6px;font-size:11.5px;color:var(--ink-2)">当前显示文字版题干 ｜ <a href="javascript:void(0)" onclick="restoreVariantContent('${vid}')">切回原题干</a></div>`;
+};
+window.restoreVariantContent = vid => {
+  const v = findVar(vid); if (!v || v.__origContent === undefined) return;
+  const body = $('#vc-' + vid + ' .v-body');
+  if (body) body.innerHTML = richText(v.__origContent);
+  const fe = $('#vfig-' + vid); if (fe) fe.innerHTML = figureBlock(v);
+  toast('已切回原题干', 'ok');
 };
 function findVar(vid) {
   for (const q of (S.data.questions || [])) { const v = (q.variants || []).find(x => x.vid === vid); if (v) return v; }
@@ -2399,7 +2649,7 @@ function findVar(vid) {
 // 能力：高清原图、滚轮/双指缩放、拖动平移、多图切换+计数、ESC/✕/遮罩关闭、
 //       原位「删除重传 / 替换」（删除前确认 + 可撤销）、加载失败重试、移动端适配
 // =====================================================
-let LB = null; // { imgs, idx, scale, tx, ty, onDelete, onReplace, lastDeleted }
+let LB = null; // { imgs, idx, scale, tx, ty, rot, fine, flip, onDelete, onReplace, onRestore, onRotate, lastDeleted }
 function lbEnsure() {
   let ov = $('#lb-overlay');
   if (ov) return ov;
@@ -2410,15 +2660,22 @@ function lbEnsure() {
       <span id="lb-count" class="lb-count"></span>
       <span class="lb-acts">
         <button class="lb-btn" id="lb-zoom-out" title="缩小">➖</button>
-        <button class="lb-btn" id="lb-zoom-reset" title="还原">1:1</button>
+        <button class="lb-btn" id="lb-zoom-reset" title="还原 1:1">1:1</button>
         <button class="lb-btn" id="lb-zoom-in" title="放大">➕</button>
-        <button class="lb-btn" id="lb-rot-l" title="逆时针旋转 90°">↺</button>
-        <button class="lb-btn" id="lb-rot-r" title="顺时针旋转 90°">↻</button>
-        <button class="lb-btn" id="lb-rot-save" title="把当前角度写回原图">💾 保存角度</button>
+        <button class="lb-btn" id="lb-rot-l" title="向左转 90°">↺ 90°</button>
+        <button class="lb-btn" id="lb-rot-r" title="向右转 90°">↻ 90°</button>
+        <button class="lb-btn" id="lb-flip" title="水平翻转">⇋ 翻转</button>
+        <button class="lb-btn" id="lb-save-rot" title="把当前角度保存到这张图">💾 保存角度</button>
         <button class="lb-btn danger" id="lb-replace" title="替换这张">🔁 替换</button>
         <button class="lb-btn danger" id="lb-del" title="删除重传">🗑️ 删除重传</button>
         <button class="lb-btn" id="lb-close" title="关闭 (ESC)">✕</button>
       </span>
+    </div>
+    <div class="lb-angle" id="lb-angle">
+      <span style="font-size:12px;opacity:.85">角度微调</span>
+      <input type="range" id="lb-fine" min="-180" max="180" step="1" value="0">
+      <span id="lb-fine-val" style="font-size:12px;width:44px;text-align:right">0°</span>
+      <button class="lb-btn" id="lb-rot-reset" title="角度归零">重置</button>
     </div>
     <div class="lb-stage" id="lb-stage"><div class="lb-loading" id="lb-loading">加载中…</div><img id="lb-img" draggable="false"></div>
     <button class="lb-nav prev" id="lb-prev">‹</button>
@@ -2431,13 +2688,22 @@ function lbEnsure() {
   $('#lb-next').onclick = e => { e.stopPropagation(); lbNav(1); };
   $('#lb-zoom-in').onclick = e => { e.stopPropagation(); lbZoom(0.3); };
   $('#lb-zoom-out').onclick = e => { e.stopPropagation(); lbZoom(-0.3); };
-  $('#lb-zoom-reset').onclick = e => { e.stopPropagation(); if (LB) { LB.scale = 1; LB.tx = 0; LB.ty = 0; LB.rot = 0; lbApply(); } };
-  $('#lb-rot-l').onclick = e => { e.stopPropagation(); lbRotate(-90); };
-  $('#lb-rot-r').onclick = e => { e.stopPropagation(); lbRotate(90); };
-  $('#lb-rot-save').onclick = e => { e.stopPropagation(); lbRotateSave(); };
+  $('#lb-zoom-reset').onclick = e => { e.stopPropagation(); if (LB) { LB.scale = 1; LB.tx = 0; LB.ty = 0; lbApply(); } };
   $('#lb-del').onclick = e => { e.stopPropagation(); lbDelete(); };
   $('#lb-replace').onclick = e => { e.stopPropagation(); lbReplace(); };
   $('#lb-undo-btn').onclick = e => { e.stopPropagation(); lbUndo(); };
+  $('#lb-rot-l').onclick = e => { e.stopPropagation(); lbRotate(-90); };
+  $('#lb-rot-r').onclick = e => { e.stopPropagation(); lbRotate(90); };
+  $('#lb-flip').onclick = e => { e.stopPropagation(); if (LB) { LB.flip = !LB.flip; lbApply(); } };
+  $('#lb-rot-reset').onclick = e => { e.stopPropagation(); if (LB) { LB.rot = 0; LB.fine = 0; LB.flip = false; const f = $('#lb-fine'); if (f) f.value = 0; const v = $('#lb-fine-val'); if (v) v.textContent = '0°'; lbApply(); } };
+  $('#lb-save-rot').onclick = e => { e.stopPropagation(); lbSaveRotate(); };
+  const _fine = $('#lb-fine');
+  if (_fine) _fine.oninput = () => {
+    if (!LB) return;
+    LB.fine = +_fine.value;
+    const v = $('#lb-fine-val'); if (v) v.textContent = _fine.value + '°';
+    lbApply();
+  };
   document.addEventListener('keydown', e => {
     if (!LB) return;
     if (e.key === 'Escape') closeLightbox();
@@ -2468,10 +2734,34 @@ function lbEnsure() {
   return ov;
 }
 function lbZoom(d) { if (!LB) return; LB.scale = Math.min(6, Math.max(0.5, LB.scale + d)); lbApply(); }
+// 2026-12-03 新增：题目照片常被斜拍/竖拍，原有查看器只能缩放拖动、无法转正 —— 补旋转与翻转
+function lbRotate(d) {
+  if (!LB) return;
+  LB.rot = ((LB.rot || 0) + d) % 360;
+  lbApply();
+}
 function lbApply() {
   const img = $('#lb-img'); if (!img || !LB) return;
-  img.style.transform = `translate(${LB.tx}px,${LB.ty}px) rotate(${LB.rot || 0}deg) scale(${LB.scale})`;
+  const deg = (LB.rot || 0) + (LB.fine || 0);
+  img.style.transform = `translate(${LB.tx}px,${LB.ty}px) scale(${LB.scale}) rotate(${deg}deg)` + (LB.flip ? ' scaleX(-1)' : '');
   img.style.cursor = LB.scale > 1 ? 'grab' : 'zoom-in';
+  const sv = $('#lb-fine-val'); if (sv) sv.textContent = String(LB.fine || 0) + '°';
+}
+// 把当前旋转/翻转结果烧进图片本身（仅当调用方提供 onRotate 时才允许保存）
+async function lbSaveRotate() {
+  if (!LB) return;
+  if (typeof LB.onRotate !== 'function') return toast('当前场景只做预览，不支持保存角度', 'err');
+  const deg = (LB.rot || 0) + (LB.fine || 0);
+  if (!deg && !LB.flip) return toast('当前没有需要保存的角度', 'err');
+  try {
+    const url = await rotateDataUrl(LB.imgs[LB.idx], deg, LB.flip);
+    LB.onRotate(LB.idx, url);
+    LB.imgs[LB.idx] = url;
+    LB.rot = 0; LB.fine = 0; LB.flip = false;
+    const f = $('#lb-fine'); if (f) f.value = 0;
+    lbShow();
+    toast('已保存旋转角度', 'ok');
+  } catch (e) { toast('保存失败：' + e.message, 'err'); }
 }
 function lbShow() {
   if (!LB) return;
@@ -2487,32 +2777,9 @@ function lbShow() {
   img.onload = () => { loading.style.display = 'none'; img.style.opacity = 1; };
   img.onerror = () => { loading.style.display = ''; loading.innerHTML = '⚠️ 图片加载失败，<a href="javascript:void(0)" onclick="lbShow()" style="color:#fff;text-decoration:underline">点击重试</a>'; };
   img.src = LB.imgs[LB.idx];
-  LB.scale = 1; LB.tx = 0; LB.ty = 0; LB.rot = 0; lbApply();
-}
-// 旋转：先只改视角（临时），点「保存角度」才真正写回原图
-function lbRotate(deg) {
-  if (!LB) return;
-  LB.rot = ((LB.rot || 0) + deg + 360) % 360;
+  LB.scale = 1; LB.tx = 0; LB.ty = 0; LB.rot = 0; LB.fine = 0; LB.flip = false;
+  const _f = $('#lb-fine'); if (_f) _f.value = 0;
   lbApply();
-}
-async function lbRotateSave() {
-  if (!LB) return;
-  if (!LB.rot) return toast('先点 ↺ / ↻ 调整方向，再保存', 'err');
-  if (typeof LB.onReplace !== 'function') return toast('当前页面不支持写回角度', 'err');
-  const btn = $('#lb-rot-save');
-  if (btn) { btn.disabled = true; btn.textContent = '保存中…'; }
-  try {
-    const url = await rotateImg(LB.imgs[LB.idx], LB.rot);
-    LB.onReplace(LB.idx, url);
-    LB.imgs[LB.idx] = url;
-    LB.rot = 0;
-    lbShow();
-    toast('已按当前方向保存，刷新后仍生效', 'ok');
-  } catch (e) {
-    toast(e.message || '保存角度失败', 'err');
-  } finally {
-    if (btn) { btn.disabled = false; btn.textContent = '💾 保存角度'; }
-  }
 }
 function lbNav(d) { if (!LB || LB.imgs.length < 2) return; LB.idx = (LB.idx + d + LB.imgs.length) % LB.imgs.length; lbShow(); }
 function lbDelete() {
@@ -2564,7 +2831,8 @@ window.openLightbox = (imgs, idx, opts) => {
   const list = (imgs || []).filter(Boolean);
   if (!list.length) return toast('没有可预览的图片', 'err');
   lbEnsure();
-  LB = { imgs: list.slice(), idx: Math.min(idx || 0, list.length - 1), scale: 1, tx: 0, ty: 0, onDelete: opts && opts.onDelete, onReplace: opts && opts.onReplace, onRestore: opts && opts.onRestore, lastDeleted: null };
+  LB = { imgs: list.slice(), idx: Math.min(idx || 0, list.length - 1), scale: 1, tx: 0, ty: 0, rot: 0, fine: 0, flip: false, onDelete: opts && opts.onDelete, onReplace: opts && opts.onReplace, onRestore: opts && opts.onRestore, onRotate: opts && opts.onRotate, lastDeleted: null };
+  const _sg = $('#lb-save-rot'); if (_sg) _sg.style.display = (opts && typeof opts.onRotate === 'function') ? '' : 'none';
   $('#lb-undo').style.display = 'none';
   $('#lb-overlay').style.display = 'flex';
   document.body.style.overflow = 'hidden';
@@ -2580,30 +2848,40 @@ window.closeLightbox = () => {
 window.lbShow = lbShow;
 
 // 单道变式题卡片（v3：渲染统一走 richText 管线——HTML 转义 + 本地 LaTeX 转换，绝不空白）
+// v3.1：选择题选项内容完整性前端校验（与服务端 validateVariant ⑧b 同构）——四个选项标记须齐全
+function choiceOptionsIncomplete(c) {
+  c = c || '';
+  for (const L of ['A', 'B', 'C', 'D']) {
+    if (!new RegExp('(?:^|[\\s（(．。,)）>，,])' + L + '[.、．)）]').test(c)) return true;
+  }
+  return false;
+}
 function variantCardHtml(q, v) {
+  const optWarn = v.answerKey && choiceOptionsIncomplete(v.content)
+    ? '<span class="tag red">⚠️ 选项内容缺失，建议点「换一批」重出</span>' : '';
+  // v5.0：验算未通过但保留的题（答案已清空走 AI 判定兜底）——必须显著提示，否则学生拿到错答案
+  const verifyWarn = v.verifyWarn
+    ? `<span class="tag red" title="${esc(v.verifyWarn)}">⚠️ 答案待复核，请对照原题自查</span>` : '';
   return `
     <div class="var-card" style="cursor:default" id="vc-${v.vid}">
       <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-bottom:6px">
         <span class="tag ${LV_COLOR[v.level] || 'grey'}">🎚️ ${esc(v.level)}</span>
         <span class="tag grey">考点：${esc(q.knowledgePoint)}</span>
         <span class="tag blue">${esc(v.badge || 'AI 生成 · 仿真题')}</span>
+        ${optWarn}
+        ${verifyWarn}
       </div>
       <div class="v-body" style="font-size:13.5px;line-height:1.9;color:var(--ink)">${richText(v.content)}</div>
       <div class="v-fig" id="vfig-${v.vid}">${figureBlock(v)}</div>
-      <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px;align-items:center" class="no-print">
-        ${v.answerKey
-          ? ['A', 'B', 'C', 'D'].map(L => `<button class="btn ghost sm va-opt" data-v="${v.vid}" data-l="${L}" onclick="pickOption('${v.vid}','${L}')">${L}</button>`).join('')
-          : `<input id="va-in-${v.vid}" placeholder="写下你的答案…" style="flex:1;min-width:200px;padding:6px 10px;border:1px solid var(--line);border-radius:7px">`}
-        <button class="btn sm" onclick="submitVariant('${q.id}','${v.vid}',${!!v.answerKey})">📮 提交作答</button>
-        <button class="btn ghost sm" onclick="toggleVarAns('${v.vid}')">👀 看解析</button>
-      </div>
-      <div id="va-judge-${v.vid}" style="margin-top:6px"></div>
-      <div id="va-ans-${v.vid}" style="display:none;margin-top:6px;padding-top:6px;border-top:1px dashed var(--line);font-size:13px;line-height:1.8">
-        ✅ <b>答案与解析：</b>${v.answerKey ? '<b>' + esc(v.answerKey) + '</b>。' : ''}${richText(v.answer)}
+      <div style="margin-top:8px;padding-top:8px;border-top:1px dashed var(--line);font-size:13px;line-height:1.9">
+        ✅ <b>答案：</b>${v.answerKey ? '<b>' + esc(v.answerKey) + '</b>。' : (v.exactAnswer ? '<b>' + esc(v.exactAnswer) + '</b>。' : '（见解析）')}
+        ${v.answer ? `<div style="margin-top:2px"><b>解析：</b>${richText(v.answer)}</div>` : ''}
         ${v.echo ? `<div style="margin-top:4px;color:var(--peach-d)">🔗 <b>错因回扣：</b>${esc(v.echo)}</div>` : ''}
-        <div style="margin-top:6px;display:flex;gap:6px" class="no-print">
+        ${v.source ? `<div style="margin-top:4px;color:var(--ink-2)">📚 <b>题目来源：</b>${esc(v.source)}</div>` : ''}
+        ${v.accuracy ? `<div style="color:var(--ink-2)">🎯 <b>正确度：</b>${esc(v.accuracy)}</div>` : ''}
+        <div style="margin-top:6px;display:flex;gap:6px;flex-wrap:wrap" class="no-print">
           <button class="btn ghost sm" onclick="addVariant('${q.id}','${v.vid}')">📥 加入错题铺</button>
-          <button class="btn ghost sm" onclick="markVariantOk('${q.id}','${v.vid}')">✅ 标记已掌握</button>
+          <button class="btn ghost sm" onclick="delVariant('${q.id}','${v.vid}')">🗑️ 删除这条</button>
         </div>
       </div>
     </div>`;
@@ -2632,7 +2910,7 @@ window.submitVariant = async (qid, vid, isChoice) => {
   box.innerHTML = '<span style="font-size:12.5px;color:var(--ink-2)">🤖 判定中…</span>';
   try {
     const r = await api('/api/variants/judge', 'POST', { id: qid, vid, userAnswer: ua });
-    if (r.noKey) { box.innerHTML = ''; return toast('未配置豆包 Key，请家长在教练室配置', 'err'); }
+    if (r.noKey) { box.innerHTML = ''; return toast('未配置WorkBuddy AI Key，请家长在教练室配置', 'err'); }
     if (!r.ok) throw new Error(r.error || '判定失败');
     box.innerHTML = `<span class="tag ${r.correct ? 'green' : 'red'}" style="font-size:13px">${r.correct ? '✅ 回答正确' : '❌ 答错了'}</span> <span style="font-size:12.5px">${esc(r.comment || '')}</span>`;
     $('#va-ans-' + vid).style.display = 'block';
@@ -2641,7 +2919,7 @@ window.submitVariant = async (qid, vid, isChoice) => {
     (S.data.practice = S.data.practice || []).push({ kp: q.knowledgePoint, correct: r.correct, vid });
     refreshVarStats(qid);
     if (r.correct && pr.passed) toast('🎉 连续答对 3 道，「' + q.knowledgePoint + '」考点过关！', 'ok');
-    else if (!r.correct) toast('答错了，对照解析后可点「📥 加入错题铺」进入 L1-L5 修炼', 'err');
+    else if (!r.correct) toast('答错了，对照解析后可点「📥 加入错题铺」', 'err');
   } catch (e) {
     box.innerHTML = `<span style="font-size:12.5px;color:var(--red)">判定失败：${esc(e.message)} <a href="javascript:void(0)" onclick="submitVariant('${qid}','${vid}',${isChoice})">重试</a></span>`;
   }
@@ -2657,12 +2935,12 @@ window.addVariant = async (qid, vid) => {
   const q = findQ(qid); const v = (q.variants || []).find(x => x.vid === vid); if (!v) return;
   await api('/api/questions', 'POST', {
     subject: q.subject, qtype: q.qtype, content: '【举一反三·' + v.level + '】' + v.content,
-    answer: (v.answerKey ? v.answerKey + '。' : '') + v.answer,
+    answer: ((v.answerKey || v.exactAnswer) ? (v.answerKey || v.exactAnswer) + '。' : '') + v.answer,
     knowledgePoint: q.knowledgePoint, errorCause: q.errorCause, difficulty: q.difficulty,
     source: '举一反三', exam: q.exam, points: q.points, userId: q.userId
   });
   await reloadContext();
-  toast('已入铺！它会出现在复习队列，走 L1-L5 修炼', 'ok');
+  toast('已入铺！它会出现在复习队列', 'ok');
 };
 window.markVariantOk = async (qid, vid) => {
   const q = findQ(qid);
@@ -2670,6 +2948,20 @@ window.markVariantOk = async (qid, vid) => {
   (S.data.practice = S.data.practice || []).push({ kp: q.knowledgePoint, correct: true, vid });
   refreshVarStats(qid);
   toast(pr.passed ? '🎉 连续答对 3 道，「' + q.knowledgePoint + '」考点过关！' : '已标记掌握（连对 ' + pr.streak + ' 道，满 3 道过关）', 'ok');
+};
+// v2.4：删除单条练习题（历史出错题目的清理入口，仅删这一条，不影响其他题目与讲解记录）
+window.delVariant = async (qid, vid) => {
+  if (!confirm('确认删除这条练习题吗？删除后不可恢复；该题的讲解记录与其他练习题不受影响。')) return;
+  try {
+    const r = await api('/api/variants/delete', 'POST', { id: qid, vid });
+    if (!r.ok) throw new Error(r.error || '删除失败');
+    const q = findQ(qid);
+    if (q) q.variants = (q.variants || []).filter(x => x.vid !== vid);
+    const el = document.getElementById('vc-' + vid);
+    if (el) el.remove();
+    refreshVarStats(qid);
+    toast('已删除这条练习题', 'ok');
+  } catch (e) { toast('删除失败：' + e.message, 'err'); }
 };
 // v3 N2 提速：3 道题并行请求、逐题生成逐题显示（首题可见时间 ≈ 单题耗时），每题独立降级链与失败重试
 const VAR_LEVELS = ['基础巩固', '变式提升', '综合拓展'];
@@ -2688,9 +2980,8 @@ window.genVariants = async (qid, count, btn) => {
     if (list) list.appendChild(sk);
     const t0 = Date.now();
     try {
-      const r = await api('/api/variants', 'POST', { id: qid, count: 1, level: levels[0] });
-      if (r.noKey) { sk.remove(); if (btn) btn.disabled = false; return toast('未配置豆包 Key，请家长在教练室配置', 'err'); }
-      if (!r.ok || !r.variants || !r.variants.length) throw new Error(r.error || '生成失败');
+      const r = await variantPostWithRetry(qid, levels[0], sk);
+      if (r.noKey) { sk.remove(); if (btn) btn.disabled = false; return toast('未配置WorkBuddy AI Key，请家长在教练室配置', 'err'); }      if (!r.ok || !r.variants || !r.variants.length) throw new Error(r.error || '生成失败');
       q.variants = (q.variants || []).concat(r.variants);
       sk.outerHTML = variantCardHtml(q, r.variants[0]);
       toast('已生成 1 道' + levels[0] + '题（' + Math.round((Date.now() - t0) / 1000) + ' 秒）', 'ok');
@@ -2701,55 +2992,289 @@ window.genVariants = async (qid, count, btn) => {
     return;
   }
   // 3 题并行：先铺 3 张骨架卡（显示逐题状态与已用时间），每道题就绪即替换
-  if (list) {
-    list.innerHTML = levels.map((lv, i) => `<div class="var-card var-skel" id="vsk-${i}">${skelHtml(i + 1, 3, lv)}</div>`).join('');
-  }
   if (btn) btn.textContent = '🤖 AI 并行出题中…';
+  // v5.0 修复：原先此处漏解构 total → L totoast 引用未定义变量抛 ReferenceError（toast 不显示、按钮永久卡死）
+  const { okCnt, total, vids, failed } = await runVariantParallel(qid, levels, { containerSel: '#variant-list', slotPrefix: 'vsk-' });
+  if (vids && vids.length) VAR_BATCH[qid] = vids;   // v4.0：记住本次批次
+  // 批次完成：重建整个区块（恢复按钮区/空态），保留已生成的题
+  $('#variants').innerHTML = variantsHtml(findQ(qid));
+  if (btn) { btn.disabled = false; btn.textContent = '🔄 换一批（3 道）'; }
+  if (okCnt === 3) toast('已生成 3/3 道仿真题（共 ' + total + ' 秒），做完点「提交作答」', 'ok');
+  else if (okCnt > 0) toast('已生成 ' + okCnt + '/3 道（第 ' + (failed || []).map(i => i + 1).join('、') + ' 题自动补齐 3 轮仍失败，可单独重试），共 ' + total + ' 秒', 'ok');
+  else toast('3 道题均生成失败，请点「重试」再来一次', 'err');
+};
+// v3.1：3 题并行生成公共函数（详情页 genVariants 与错题卡直达出题 genVariantsFromCard 共用）
+// v5.0：3 轮自动补齐（退避 0 / 20s / 45s，第3 轮串行），失败槽位不再只显示错误文案等用户手点
+// opts: containerSel 容器选择器 / slotPrefix 骨架卡 id 前缀
+async function runVariantParallel(qid, levels, opts) {
+  const o = opts || {};
+  const container = o.containerSel ? $(o.containerSel) : null;
+  const prefix = o.slotPrefix || 'vsk-';
+  if (container) container.innerHTML = levels.map((lv, i) => `<div class="var-card var-skel" id="${prefix}${i}">${skelHtml(i + 1, 3, lv, prefix)}</div>`).join('');
   const t0 = Date.now();
   const tick = setInterval(() => {
     const s = Math.round((Date.now() - t0) / 1000);
-    levels.forEach((lv, i) => { const el = document.getElementById('vsk-' + i + '-t'); if (el) el.textContent = '已用 ' + s + ' 秒'; });
+    levels.forEach((lv, i) => { const el = document.getElementById(prefix + i + '-t'); if (el) el.textContent = '已用 ' + s + ' 秒'; });
   }, 1000);
-  let okCnt = 0;
-  await Promise.all(levels.map(async (lv, i) => {
-    const slot = document.getElementById('vsk-' + i);
-    try {
-      const r = await api('/api/variants', 'POST', { id: qid, count: 1, level: lv });
-      if (r.noKey) throw new Error('NO_KEY');
-      if (!r.ok || !r.variants || !r.variants.length) throw new Error(r.error || '生成失败');
-      q.variants = (q.variants || []).concat(r.variants);
-      okCnt++;
-      if (slot) slot.outerHTML = variantCardHtml(q, r.variants[0]);
-    } catch (e) {
-      const msg = e.message === 'NO_KEY' ? '未配置豆包 Key，请家长在教练室配置' : e.message;
-      if (slot) slot.innerHTML = `<div style="font-size:12.5px;color:var(--red)">第 ${i + 1}/3 题（${lv}）生成失败：${esc(msg)} <a href="javascript:void(0)" onclick="retryVariant('${qid}',${i},'${lv}')">重试这道题</a></div>`;
+  // v5.0 修复 N2：原代码在 Promise.all 内 vids.push(...) 按"谁先返回谁先入"，
+  // 导致 PDF 里三题顺序随机、与「基础巩固/变式提升/综合拓展」标签脱钩。改为按槽位固定索引。
+  const slotVid = new Array(levels.length).fill(null);
+  const MAX_ROUND = 3;
+  const sleep = ms => new Promise(ok => setTimeout(ok, ms));
+  for (let round = 0; round < MAX_ROUND; round++) {
+    const pending = slotVid.map((v, i) => v ? -1 : i).filter(i => i >= 0);
+    if (!pending.length) break;
+    // 退避矩阵：轮0 错峰 5s 并行 / 轮1 退避 20s 并行 / 轮2 退避 45s **串行**（避免二次并发打满 TPM）
+    const stag = [0, 20000, 45000][round];
+    const par = round === 2 ? 1 : pending.length;
+    for (let s = 0; s < pending.length; s += par) {
+      const group = pending.slice(s, s + par);
+      await Promise.all(group.map(async i => {
+        const slot = document.getElementById(prefix + i);
+        if (round > 0) {
+          if (slot) slot.innerHTML = skelHtml(i + 1, 3, levels[i], prefix);
+          await sleep(stag + i * 5000);
+          if (slot) slot.insertAdjacentHTML('beforeend', `<div style="font-size:12px;color:#9a6a00;margin-top:4px">🔁 第 ${round + 1}/${MAX_ROUND} 次自动补齐中…</div>`);
+        } else {
+          await sleep(i * 5000);   // 错峰发起，避免同时打满 AI 通道每分钟 token 配额触发 429
+        }
+        try {
+          const r = await variantPostWithRetry(qid, levels[i], slot);
+          if (r.noKey) throw new Error('NO_KEY');
+          if (!r.ok || !r.variants || !r.variants.length) throw new Error(r.error || '生成失败');
+          const qq = findQ(qid);
+          qq.variants = (qq.variants || []).concat(r.variants);
+          slotVid[i] = r.variants[0].vid;
+          if (slot) slot.outerHTML = variantCardHtml(qq, r.variants[0]);
+        } catch (e) {
+          const msg = e.message === 'NO_KEY' ? '未配置WorkBuddy AI Key，请家长在教练室配置' : e.message;
+          if (slot) slot.innerHTML = `<div style="font-size:12.5px;color:var(--red)">第 ${i + 1}/3 题（${levels[i]}）自动补齐 ${MAX_ROUND} 轮仍失败：${esc(msg)} <a href="javascript:void(0)" onclick="retryVariant('${qid}',${i},'${levels[i]}','${prefix}')">单独重试这道题</a></div>`;
+        }
+      }));
     }
-  }));
+  }
   clearInterval(tick);
-  // 批次完成：重建整个区块（恢复按钮区/空态），保留已生成的题
-  const total = Math.round((Date.now() - t0) / 1000);
-  $('#variants').innerHTML = variantsHtml(findQ(qid));
-  if (okCnt) toast('已生成 ' + okCnt + '/3 道仿真题（共 ' + total + ' 秒），做完点「提交作答」', 'ok');
-};
-window.retryVariant = async (qid, slotIdx, lv) => {
+  const vids = slotVid.filter(Boolean);
+  const failed = levels.map((lv, i) => i).filter(i => !slotVid[i]);
+  return { okCnt: vids.length, total: Math.round((Date.now() - t0) / 1000), vids, failed };
+}
+// v4.0：记录「本次生成」的 3 道题（qid → vids[]），供汇总导出 Word 精确取题，不与历史练习题串
+let VAR_BATCH = {};
+// v3.1：错题卡直达出题——不进详情页、不走 L1-L5/费曼，浮窗内直接生成 3 道练习题（随时可做）
+window.genVariantsFromCard = async qid => {
   const q = findQ(qid); if (!q) return;
-  const slot = document.getElementById('vsk-' + slotIdx);
-  if (slot) slot.innerHTML = skelHtml(slotIdx + 1, 3, lv);
+  openModal(`<button class="modal-close" onclick="closeModal()">×</button>
+    <h2>🤖 举一反三 · 直接出题</h2>
+    <div style="font-size:12.5px;color:var(--ink-2);margin-bottom:8px">${SUB_ICON[q.subject] || ''} ${esc(q.subject)} · 考点【${esc(q.knowledgePoint)}】｜ 出题与举一反三相互独立，任何时候都可以直接出题。</div>
+    <div id="cv-zone">${VAR_LEVELS.map((lv, i) => `<div class="var-card var-skel" id="cvs-${i}">${skelHtml(i + 1, 3, lv, 'cvs-')}</div>`).join('')}</div>
+    <div id="cv-tools" style="display:none;margin-top:12px;text-align:right;border-top:1px dashed var(--line);padding-top:10px">
+      <button class="btn" id="cv-pdf-btn" onclick="downloadVariantPdf('${qid}')">📄 汇总下载 PDF（本次 3 道 · 可打印作答）</button>
+    </div>
+    <div class="modal-foot"><button class="btn grey" onclick="closeModal()">✕ 关闭</button></div>`, 'card|' + qid);
+  const { okCnt, total, vids, failed } = await runVariantParallel(qid, VAR_LEVELS.slice(0, 3), { containerSel: '#cv-zone', slotPrefix: 'cvs-' });
+  if (vids && vids.length) VAR_BATCH[qid] = vids;   // v4.0：记住本次批次
+  const tools = $('#cv-tools');
+  if (tools && okCnt) tools.style.display = 'block';
+  // v5.0：按钮文案与实际题数保持一致（不再硬编码"3道"却只导出 2 道）
+  const pb = $('#cv-pdf-btn');
+  if (pb && okCnt && okCnt !== 3) pb.textContent = '📄 汇总下载 PDF（本次 ' + okCnt + ' 道 · 可打印作答）';
+  if (okCnt === 3) toast('已生成 3/3 道练习题（共 ' + total + ' 秒），可直接作答或汇总下载 PDF', 'ok');
+  else if (okCnt > 0) toast('已生成 ' + okCnt + '/3 道（第 ' + (failed || []).map(i => i + 1).join('、') + ' 题自动补齐 3 轮仍失败，可单独重试），共 ' + total + ' 秒', 'ok');
+  else toast('3 道题均生成失败，请关闭后重新出题', 'err');
+};
+// v4.2：把「本次生成」的 3 道练习题汇总导出为【单页 A4 PDF】——只含题干+配图（不含答案/解析/错因回扣），
+// 每题下方留空白作答区，打印后可直接做题。取题：优先 VAR_BATCH 本批次 vid，无记录回落最近 3 条。
+const JSPDF_CDNS = [
+  'https://cdn.jsdelivr.net/npm/jspdf@2.5.1/dist/jspdf.umd.min.js',
+  'https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js',
+  'https://unpkg.com/jspdf@2.5.1/dist/jspdf.umd.min.js'
+];
+const H2C_CDNS = [
+  'https://cdn.jsdelivr.net/npm/html2canvas@1.4.1/dist/html2canvas.min.js',
+  'https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js',
+  'https://unpkg.com/html2canvas@1.4.1/dist/html2canvas.min.js'
+];
+function loadCdnGlobal(list, globalName, localPath) {
+  return new Promise((res, rej) => {
+    if (window[globalName]) return res(window[globalName]);
+    // v5.0：本地 vendor 排最前（国内 CDN 极不可靠，原实现无超时 → 点按钮后永久无响应）
+    const chain = localPath ? [localPath].concat(list) : list.slice();
+    const t0 = Date.now(), budget = 20000;
+    let i = 0, done = false;
+    const fin = (fn, arg) => { if (done) return; done = true; fn(arg); };
+    const fail = m => fin(rej, new Error(m + '（已尝试 ' + chain.length + ' 个源）:' + globalName));
+    const next = () => {
+      if (done) return;
+      if (Date.now() - t0 > budget) return fail('CDN 加载超时');
+      if (i >= chain.length) return fail('CDN 全部加载失败');
+      const s = document.createElement('script');
+      const to = setTimeout(() => { s.onload = s.onerror = null; s.remove(); next(); }, 8000);  // 单源 8s 上限
+      s.onload = () => { clearTimeout(to); window[globalName] ? fin(res, window[globalName]) : next(); };
+      s.onerror = () => { clearTimeout(to); s.remove(); next(); };
+      s.src = chain[i++]; s.async = true;
+      document.head.appendChild(s);
+    };
+    next();
+  });
+}
+// v5.0 新增：PDF/打印前的"渲染就绪"等待
+//   原实现 appendChild 后立刻调 html2canvas，<img> 未解码 → 图片空白；中文字体未就绪 → 块高测量不准
+async function svgsDecoded(root) {
+  // ① 字体就绪（否则中文宽度测量错误 → 分页高度不准）；保险 2s 上限，不无限等
+  const fonts = (document.fonts && document.fonts.ready) ? document.fonts.ready : null;
+  if (fonts) await Promise.race([fonts, new Promise(r => setTimeout(r, 2000))]);
+  // ② 内联 SVG：强制 layout，确保 marker/path/label 全部解析
+  Array.prototype.forEach.call(root.querySelectorAll('svg'), s => { try { s.getBoundingClientRect(); } catch (e) {} });
+  // ③ <img>：逐个 load + decode（覆盖 base64 dataURL 题图）
+  const imgs = Array.prototype.slice.call(root.querySelectorAll('img'));
+  await Promise.all(imgs.map(img => {
+    if (img.complete && img.naturalWidth) return img.decode ? img.decode().catch(() => {}) : Promise.resolve();
+    return new Promise(res => {
+      img.addEventListener('load', () => { if (img.decode) img.decode().catch(() => {}); res(); }, { once: true });
+      img.addEventListener('error', res, { once: true });
+    });
+  }));
+  // ④ 两帧，确保布局稳定
+  await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+}
+// v5.0：把「本次生成」的练习题汇总导出为【多页自适应 PDF】——只含题干+配图（不含答案/解析/错因回扣），
+//   每题下方留空白作答区，打印后可直接做题。
+//   ★ 关键修复：原实现固定 height:1123px + 每题 flex:1 + overflow:hidden，题目与图被**静默裁切**
+//     （这是"下载的 PDF 有时只有两道题"的唯一直接原因）。现改为块级自适应分页。
+window.downloadVariantPdf = async qid => {
+  const q = findQ(qid);
+  const all = q ? (q.variants || []) : [];
+  const batchIds = (VAR_BATCH[qid] || []).filter(Boolean);
+  let vs = batchIds.length ? batchIds.map(vid => all.find(v => v.vid === vid)).filter(Boolean) : [];
+  let fellBack = false;
+  if (!vs.length) { vs = all.slice(-3); fellBack = true; }   // 仅在完全无批次记录时回落
+  if (!vs.length) return toast('还没有可导出的练习题', 'err');
+  const title = q.subject + '·' + q.knowledgePoint + ' 举一反三练习（' + vs.length + '道）';
+  const PAGE_W = 210, PAGE_H = 297, MARGIN = 13;
+  const CW = PAGE_W - MARGIN * 2, CH = PAGE_H - MARGIN * 2, SCALE = 2;
+  // 离屏流容器：按内容自然高度延展（不设固定 height、不用 flex:1、不用 overflow:hidden）
+  const flow = document.createElement('div');
+  flow.id = 'vp-flow';
+  flow.style.cssText = 'position:fixed;left:-9999px;top:0;width:794px;background:#fff;font-family:"Microsoft YaHei","PingFang SC",sans-serif;color:#222';
+  const head = document.createElement('div');
+  head.className = 'vp-item';
+  head.style.cssText = 'width:794px;box-sizing:border-box;padding:20px 26px 8px;background:#fff';
+  head.innerHTML = `<div style="border-bottom:2px solid #c95f7d;padding-bottom:10px">
+      <div style="text-align:center;font-size:17px;font-weight:700">${esc(title)}</div>
+      <div style="font-size:12px;color:#666;margin-top:6px;text-align:right">姓名：＿＿＿＿＿＿　日期：＿＿＿＿＿＿</div></div>`;
+  flow.appendChild(head);
+  // 每个 .vp-item = 一道题 = 一个分页块（绝不 flex:1 / overflow:hidden；作答区固定高使块高可预测）
+  vs.forEach((v, i) => {
+    const it = document.createElement('div');
+    it.className = 'vp-item'; it.dataset.vid = v.vid;
+    it.style.cssText = 'width:794px;box-sizing:border-box;padding:14px 26px;border-bottom:1px dashed #ccc;background:#fff';
+    it.innerHTML = `
+      <div style="display:flex;gap:14px;align-items:flex-start">
+        <div style="flex:1;font-size:13px;line-height:1.85"><b>${i + 1}.【${esc(v.level)}】</b>${richText(v.content)}</div>
+        ${v.figure ? `<div style="flex:0 0 auto">${figSvg(v.figure, 0.62)}</div>` : ''}
+      </div>
+      <div style="height:${i === vs.length - 1 ? 96 : 78}px;margin-top:10px;border:1px dashed #bbb;border-radius:6px;position:relative">
+        <span style="position:absolute;top:4px;left:8px;font-size:10px;color:#bbb">作答区</span></div>`;
+    flow.appendChild(it);
+  });
+  document.body.appendChild(flow);
   try {
-    const r = await api('/api/variants', 'POST', { id: qid, count: 1, level: lv });
-    if (r.noKey) throw new Error('未配置豆包 Key，请家长在教练室配置');
-    if (!r.ok || !r.variants || !r.variants.length) throw new Error(r.error || '生成失败');
-    q.variants = (q.variants || []).concat(r.variants);
-    if (slot) slot.outerHTML = variantCardHtml(q, r.variants[0]);
+    toast('正在生成 PDF…（多页自适应）', 'ok');
+    await loadCdnGlobal(H2C_CDNS, 'html2canvas', '/vendor/html2canvas.min.js');
+    await loadCdnGlobal(JSPDF_CDNS, 'jspdf', '/vendor/jspdf.umd.min.js');
+    await svgsDecoded(flow);
+    // 逐块栅格化
+    const rendered = [];
+    for (const el of Array.prototype.slice.call(flow.children)) {
+      const cs = getComputedStyle(el);
+      const c = await html2canvas(el, { scale: SCALE, backgroundColor: '#ffffff', logging: false });
+      rendered.push({ c, mt: (parseFloat(cs.marginTop) || 0) * SCALE, mb: (parseFloat(cs.marginBottom) || 0) * SCALE });
+    }
+    // 贪心装箱分页：hMm <= CH 则整块放入，放不下就newPage() 后整块开始 —— 绝不把一道题从中间切开
+    const pdf = new jspdf.jsPDF('p', 'mm', 'a4');
+    let yMm = 0, prevMbMm = 0;
+    const newPage = () => { pdf.addPage(); yMm = 0; prevMbMm = 0; };
+    for (const it of rendered) {
+      const ppm = it.c.width / CW, hMm = it.c.height / ppm;
+      if (hMm <= CH) {
+        const gapMm = yMm > 0 ? Math.max(prevMbMm, it.mt / ppm) : 0;
+        if (yMm > 0 && yMm + gapMm + hMm > CH) { newPage(); }
+        yMm += (yMm > 0) ? gapMm : 0;
+        pdf.addImage(it.c.toDataURL('image/jpeg', 0.92), 'JPEG', MARGIN, MARGIN + yMm, CW, hMm);
+        yMm += hMm; prevMbMm = it.mb / ppm;
+      } else {
+        // 超高块（单题 > 整页）：新起一页后按页切片
+        if (yMm > 0) newPage();
+        let off = 0;
+        while (off < it.c.height) {
+          const takePx = Math.min(Math.floor((CH - yMm) * ppm), it.c.height - off);
+          const pc = document.createElement('canvas');
+          pc.width = it.c.width; pc.height = takePx;
+          const cx = pc.getContext('2d');
+          cx.fillStyle = '#ffffff'; cx.fillRect(0, 0, pc.width, pc.height);
+          cx.drawImage(it.c, 0, off, it.c.width, takePx, 0, 0, it.c.width, takePx);
+          pdf.addImage(pc.toDataURL('image/jpeg', 0.92), 'JPEG', MARGIN, MARGIN + yMm, CW, takePx / ppm);
+          yMm += takePx / ppm; off += takePx;
+          if (off < it.c.height) newPage();
+        }
+        prevMbMm = it.mb / ppm;
+      }
+    }
+    const pages = pdf.getNumberOfPages();
+    pdf.setFontSize(9); pdf.setTextColor(160, 160, 160);
+    for (let p = 1; p <= pages; p++) { pdf.setPage(p); pdf.text(p + ' / ' + pages, PAGE_W / 2, PAGE_H - 7, { align: 'center' }); }
+    pdf.save((String(title).replace(/[\\/:*?"<>|]/g, '').trim() || '举一反三练习') + '.pdf');
+    const extra = fellBack ? '（未找到本次批次，已导出最近 ' + vs.length + ' 道历史练习题）'
+      : vs.length < 3 ? '（本次只成功生成 ' + vs.length + ' 道，已全部导出）' : '';
+    toast('PDF 已开始下载（' + pages + ' 页' + extra + '，可直接打印作答）', 'ok');
   } catch (e) {
-    if (slot) slot.innerHTML = `<div style="font-size:12.5px;color:var(--red)">重试仍失败：${esc(e.message)} <a href="javascript:void(0)" onclick="retryVariant('${qid}',${slotIdx},'${lv}')">再试一次</a></div>`;
+    console.warn('downloadVariantPdf fail', e);
+    toast('PDF 生成失败（' + (e.message || '组件加载异常') + '），已改用打印版：在打印对话框选「另存为 PDF」', 'err');
+    printHtml(title, vs.map((v, i) => `<div class="pq"><span class="pn">${i + 1}.【${esc(v.level)}】</span>${richText(v.content)}${v.figure ? '<br>' + figSvg(v.figure, 0.9) : ''}<br><br></div>`).join(''));
+  } finally {
+    flow.remove();
   }
 };
-function skelHtml(i, n, lv) {
+window.retryVariant = async (qid, slotIdx, lv, prefix) => {
+  prefix = prefix || 'vsk-';
+  const q = findQ(qid); if (!q) return;
+  const slot = document.getElementById(prefix + slotIdx);
+  if (slot) slot.innerHTML = skelHtml(slotIdx + 1, 3, lv, prefix);
+  try {
+    const r = await variantPostWithRetry(qid, lv, slot);
+    if (r.noKey) throw new Error('未配置WorkBuddy AI Key，请家长在教练室配置');
+    if (!r.ok || !r.variants || !r.variants.length) throw new Error(r.error || '生成失败');
+    q.variants = (q.variants || []).concat(r.variants);
+    // v5.0：改为按槽位定位写入（原push 会打乱难度梯度顺序，与 runVariantParallel 的槽位映射不一致）
+    if (r.variants[0] && r.variants[0].vid) {
+      const b = VAR_BATCH[qid] || (VAR_BATCH[qid] = []);
+      b[slotIdx] = r.variants[0].vid;
+      Object.keys(b).forEach(k => { if (!b[k]) delete b[k]; });   // 清空洞并保序
+      const pb = $('#cv-pdf-btn'); if (pb) pb.textContent = '📄 汇总下载 PDF（本次 ' + b.filter(Boolean).length + ' 道 · 可打印作答）';
+    }
+    if (slot) slot.outerHTML = variantCardHtml(q, r.variants[0]);
+  } catch (e) {
+    if (slot) slot.innerHTML = `<div style="font-size:12.5px;color:var(--red)">重试仍失败：${esc(e.message)} <a href="javascript:void(0)" onclick="retryVariant('${qid}',${slotIdx},'${lv}','${prefix}')">再试一次</a></div>`;
+  }
+};
+function skelHtml(i, n, lv, prefix) {
+  prefix = prefix || 'vsk-';
   return `<div style="display:flex;align-items:center;gap:10px">
     <div class="skel-spin"></div>
-    <div style="font-size:13px;color:var(--ink-2)">🤖 AI 正在出第 ${i}/${n} 道题（${lv}）…<span id="vsk-${i - 1}-t" style="margin-left:8px"></span></div>
+    <div style="font-size:13px;color:var(--ink-2)">🤖 AI 正在出第 ${i}/${n} 道题（${lv}）…<span id="${prefix}${i - 1}-t" style="margin-left:8px"></span></div>
   </div>`;
+}
+// v3.2 自愈：AI 通道限流时自动等一会儿再重试一次（额度恢复后无需手动反复点「重试」）
+// el：可选的骨架卡元素，用于展示"限流中，N 秒后自动重试"。
+async function variantPostWithRetry(qid, level, el) {
+  let r = await api('/api/variants', 'POST', { id: qid, count: 1, level });
+  if (!r.ok && r.failKind === 'limit') {
+    const wait = Math.min(30000, r.retryAfterMs || 20000);
+    if (el) el.innerHTML = `<div style="font-size:12.5px;color:var(--ink-2)">⏳ AI 通道限流中，约 ${Math.round(wait / 1000)} 秒后自动重试…</div>`;
+    await new Promise(ok => setTimeout(ok, wait));
+    r = await api('/api/variants', 'POST', { id: qid, count: 1, level });
+  }
+  return r;
 }
 
 // =====================================================
@@ -3126,6 +3651,54 @@ window.makeReport = () => {
 // =====================================================
 // 教练模块（家长）
 // =====================================================
+// =====================================================
+// 试卷资料库（2026-12-03 新增）：上传的 PDF 自动归档，含日期与删除键
+// =====================================================
+async function archivePdf(file) {
+  try {
+    const dataUrl = await new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(r.result); r.onerror = rej; r.readAsDataURL(file); });
+    const r = await api('/api/archive', 'POST', { name: file.name, dataUrl });
+    if (r.ok) console.log('[archive] 已归档 ' + file.name);
+  } catch (e) { console.warn('[archive] 归档失败:', e && e.message); }
+}
+async function viewArchive() {
+  if (S.user.role !== 'admin') return;
+  let items = [];
+  try { const d = await api('/api/archive'); items = d.items || []; } catch (e) { items = []; }
+  $('#main').innerHTML = `
+    <div class="page-title">🗂️ 试卷资料库</div>
+    <div class="page-sub">每次上传的 PDF 试卷会自动归档到这里（含日期与删除键）；可定期清理旧资料、长期保留有价值的试卷。</div>
+    <div style="margin-top:14px">
+      ${items.length ? items.map(p => `
+        <div class="report-line" style="align-items:center">
+          <span style="display:flex;align-items:center;gap:10px;flex:1;min-width:0">
+            <span style="font-size:20px">📄</span>
+            <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600">${esc(p.name)}</span>
+            <span class="tag grey">📅 ${esc(p.date)}</span>
+            <span class="tag">${(p.size / 1048576).toFixed(2)} MB</span>
+          </span>
+          <span style="white-space:nowrap;display:flex;gap:8px">
+            <button class="btn ghost sm" onclick="downloadArchive('${p.id}')">⬇️ 下载/查看</button>
+            <button class="btn grey sm" onclick="delArchive('${p.id}')">🗑️ 删除</button>
+          </span>
+        </div>`).join('') : '<div class="empty"><span class="ei">🗂️</span>还没有归档的试卷 PDF<br><span style="font-size:12px;color:var(--ink-2)">在「录入错题 → 导入 PDF」或「作文评审 → 上传 PDF」上传后会自动出现在这里</span></div>'}
+    </div>`;
+}
+window.downloadArchive = async id => {
+  try {
+    const d = await api('/api/archive?id=' + encodeURIComponent(id));
+    if (!d.dataUrl) return toast('未找到该文件', 'err');
+    const a = document.createElement('a');
+    a.href = d.dataUrl; a.download = d.name || '试卷.pdf';
+    document.body.appendChild(a); a.click(); a.remove();
+  } catch (e) { toast('下载失败：' + e.message, 'err'); }
+};
+window.delArchive = async id => {
+  if (!confirm('确认删除这份归档 PDF？此操作不可恢复。')) return;
+  try { await api('/api/archive?id=' + encodeURIComponent(id), 'DELETE'); toast('已删除', 'ok'); viewArchive(); }
+  catch (e) { toast('删除失败：' + e.message, 'err'); }
+};
+
 async function viewCoach(kidId) {
   if (S.user.role !== 'admin') return go('home');
   if (kidId) S.coachKid = kidId;
@@ -3178,6 +3751,7 @@ async function viewCoach(kidId) {
   $('#main').innerHTML = `
     <div class="page-title">教练室</div>
     <div class="page-sub">双娃档案完全隔离 ｜ 周报洞察 ｜ 各科错题列表 ｜ 数据导出</div>
+    ${labEntryHtml()}
     <div class="kid-switch no-print">${users.map(u =>
       `<button class="${u.id === kid.id ? 'on' : ''}" onclick="viewCoach('${u.id}')">${nick(u.name)} · ${u.grade}</button>`).join('')}</div>
     <div class="card"><h3>📮 本周战报 —— ${esc(nick(kid.name))}（${esc(kid.school)}）</h3>
@@ -3202,7 +3776,7 @@ async function viewCoach(kidId) {
       </div>
       <div class="card no-print"><h3>📤 数据导出</h3>
         <div style="display:flex;flex-direction:column;gap:9px">
-          <button class="btn ghost" onclick="openPrintPicker('${kid.id}')">🖨️ 打印错题本（${esc(nick(kid.name))} · 可按学科筛选）</button>
+          <button class="btn ghost" onclick="openPrintPicker('${kid.id}')">🖨️ 打印错题本（${esc(nick(kid.name))} · 可选日期与题目）</button>
           <button class="btn ghost" onclick="printKidAnalysis('${kid.id}')">🖨️ 打印分析报告</button>
           <button class="btn ghost" onclick="window.open('/api/export?userId=${kid.id}')">⬇️ 下载 JSON 数据备份</button>
         </div>
@@ -3231,7 +3805,7 @@ async function viewCoach(kidId) {
         <div id="answer-queue"><div style="font-size:12.5px;color:var(--ink-2)">读取中…</div></div>
       </div>
     </div>
-    <div class="card no-print"><h3>🤖 AI 识别配置（豆包 · 火山方舟）</h3>
+    <div class="card no-print"><h3>🤖 AI 识别配置（WorkBuddy AI · 火山方舟通道）</h3>
       <div id="vlm-status-line" style="font-size:13px;margin-bottom:8px">读取中…</div>
       <div class="row" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
         <input id="vlm-key" type="password" placeholder="粘贴 API Key（sk-...）" style="flex:1;min-width:240px;padding:8px 10px;border:1px solid var(--line);border-radius:8px">
@@ -3247,7 +3821,7 @@ async function viewCoach(kidId) {
         <input id="pw-new2" type="password" placeholder="再输一遍新密码" style="flex:1;min-width:160px;padding:8px 10px;border:1px solid var(--line);border-radius:8px" autocomplete="new-password">
         <button class="btn sm" onclick="changePwd()">修改</button>
       </div>
-      <div style="font-size:12px;color:var(--ink-2);margin-top:8px">修改后下次登录生效（当前已登录状态不受影响）。学生账号由管理员在账号表中维护，密码不在页面展示。</div>
+      <div style="font-size:12px;color:var(--ink-2);margin-top:8px">修改后下次登录生效（当前已登录状态不受影响）。两个孩子的账号密码固定不可改：遥遥 ayao / 654321，通通 atong / 123456。</div>
     </div>
     <div class="card"><h3>👨‍👦‍👦 双娃对比一览（数据完全隔离，此处仅汇总对比）</h3>
       <table class="tb"><tr><th>孩子</th><th>错题总数</th><th>已消灭</th><th>消灭率</th><th>连续打卡</th><th>积分</th><th>顽固错题</th></tr>
@@ -3372,122 +3946,248 @@ function weeklyInsight(name, { wkNew, wkReviews, wkKilled, weak, qs }) {
   return name + ' 本周稳步前进（复习 ' + wkReviews + ' 次 / 消灭 ' + wkKilled + ' 道），' + (weak[0] ? '重点关注「' + weak[0].k.split('|')[1] + '」。' : '继续保持！');
 }
 // （目标设定 UI 已按需求 4.3 移除，改为「各科错题列表」；后端 /api/goals 接口与历史数据保留，如需恢复可直接加回入口）
-// 打印错题本：选学生范围 → 学科 → 日期段 → 逐题勾选，只打印勾中的题
-let PPR = { targetId: null, all: [], user: null };
-window.openPrintPicker = async targetId => {
-  const d = targetId === 'all' ? S.data : await loadData(targetId);
-  const qs = ((d && d.questions) || []).slice();
-  PPR = { targetId, all: qs, user: (d && d.user) || null };
-  if (!qs.length) return toast('还没有错题可打印', 'err');
-  const present = SUBJECTS.filter(s => qs.some(q => q.subject === s));
-  const list = present.length ? present : SUBJECTS;
-  const dates = qs.map(q => (q.createdAt || '').slice(0, 10)).filter(Boolean).sort();
-  const minD = dates[0] || '', maxD = dates[dates.length - 1] || '';
-  const who = targetId === 'all' ? '全部学生' : (d.user ? nick(d.user.name) : '');
-  openModal(`
-    <button class="modal-close" onclick="closeModal()">×</button>
-    <h2>🖨️ 打印错题本 —— ${esc(who)}</h2>
-    <div style="font-size:12.5px;color:var(--ink-2);margin-bottom:10px">按学科与日期先缩小范围，再逐题勾选。默认全选，取消勾选即不打印，生成后可直接打印或另存为 PDF。</div>
-    <div class="row" style="gap:12px;align-items:center;flex-wrap:wrap">
-      <b style="font-size:13px">学科</b>
-      <label style="font-size:13px"><input type="checkbox" id="pp-sub-all" checked onchange="$$('.pp-sub').forEach(c => c.checked = this.checked);ppRender()"> 全选</label>
-      ${list.map(s => `<label style="font-size:13px"><input type="checkbox" class="pp-sub" value="${s}" checked onchange="$('#pp-sub-all').checked = $$('.pp-sub').every(c => c.checked);ppRender()"> ${SUB_ICON[s] || ''}${s}</label>`).join('')}
-    </div>
-    <div class="row" style="gap:8px;align-items:center;flex-wrap:wrap;margin-top:8px">
-      <b style="font-size:13px">日期</b>
-      <input type="date" id="pp-from" value="${minD}" onchange="ppRender()">
-      <span style="font-size:12px;color:var(--ink-2)">至</span>
-      <input type="date" id="pp-to" value="${maxD}" onchange="ppRender()">
-      <button class="btn ghost sm" onclick="ppQuick(7)">近 7 天</button>
-      <button class="btn ghost sm" onclick="ppQuick(30)">近 30 天</button>
-      <button class="btn ghost sm" onclick="ppQuick(0)">全部时间</button>
-    </div>
-    <div class="row" style="gap:8px;align-items:center;margin-top:10px">
-      <b style="font-size:13px">题目</b>
-      <button class="btn ghost sm" onclick="ppSel('all')">全选</button>
-      <button class="btn ghost sm" onclick="ppSel('none')">全不选</button>
-      <button class="btn ghost sm" onclick="ppSel('invert')">反选</button>
-      <span id="pp-count" style="font-size:12.5px;color:var(--ink-2);margin-left:auto"></span>
-    </div>
-    <div id="pp-list" style="max-height:300px;overflow:auto;border:1px solid var(--line);border-radius:8px;padding:6px;margin-top:6px"></div>
-    <div style="text-align:right;margin-top:12px"><button class="btn" onclick="doPrintBank()">🖨️ 生成打印版</button></div>`);
-  ppRender();
-};
-function ppFilter() {
-  const subs = $$('.pp-sub').filter(c => c.checked).map(c => c.value);
-  const from = ($('#pp-from') || {}).value || '';
-  const to = ($('#pp-to') || {}).value || '';
-  return (PPR.all || []).filter(q => {
-    if (subs.length && !subs.includes(q.subject)) return false;
-    const day = (q.createdAt || '').slice(0, 10);
-    if (from && day && day < from) return false;
-    if (to && day && day > to) return false;
+// 打印/导出错题本：先弹学科筛选（单选/多选/全选），按学科分组排版；「全部学生」视图再按学生分组
+// mode：'print'=生成打印版（含 PDF 下载）；'word'=直接生成 Word 文档下载（v3.1）
+// =====================================================
+// 打印 / 导出错题本（2026-12-03 重写）
+//  原实现的唯一筛选维度是「学科」，导致只能整本打印、无法只打某天或某几道题。
+//  现改为三段式：① 选时间范围（全部/近7天/近30天/本月/自定义/今天/昨天）
+//                ② 选学科（可多选）③ 逐题勾选 → 生成打印版或 Word
+// =====================================================
+let PP = null;
+
+function ppDay(offset) {
+  const d = new Date(); d.setDate(d.getDate() - (offset || 0));
+  return d.toISOString().slice(0, 10);
+}
+function ppFiltered() {
+  if (!PP) return [];
+  const now = new Date(today() + 'T00:00:00').getTime();
+  const DAY = 86400000;
+  return PP.all.filter(q => {
+    if (PP.subs.length && !PP.subs.includes(q.subject)) return false;
+    const d = String(q.createdAt || '').slice(0, 10);
+    if (PP.range === 'all') return true;
+    if (!d) return false;
+    const gap = Math.round((now - new Date(d + 'T00:00:00').getTime()) / DAY);
+    if (PP.range === '7') return gap >= 0 && gap <= 6;
+    if (PP.range === '30') return gap >= 0 && gap <= 29;
+    if (PP.range === 'month') return d.slice(0, 7) === today().slice(0, 7);
+    if (PP.range === 'custom') {
+      if (PP.from && d < PP.from) return false;
+      if (PP.to && d > PP.to) return false;
+      return true;
+    }
     return true;
   });
 }
-window.ppRender = () => {
-  const el = $('#pp-list'); if (!el) return;
-  const list = ppFilter().sort((a, b) => (a.createdAt || '') < (b.createdAt || '') ? -1 : 1);
-  el.innerHTML = list.length ? list.map(q => `<label class="pp-item"><input type="checkbox" class="pp-ck" value="${q.id}" checked onchange="ppCount()">
-      <span class="pp-day">${esc((q.createdAt || '').slice(5, 10) || '—')}</span>
-      <span class="pp-sub-tag">${esc(q.subject)}</span>
-      <span class="pp-kp">${esc(q.knowledgePoint || '未标注')}</span>
-      <span class="pp-txt">${esc((q.content || '').replace(/\s+/g, ' ').slice(0, 46))}</span>
-      ${(q.images || []).length ? '<span class="pp-fig">图</span>' : ''}</label>`).join('')
-    : '<div style="padding:12px;font-size:13px;color:var(--ink-2)">该筛选条件下没有题目</div>';
-  ppCount();
-};
-window.ppCount = () => {
-  const all = $$('.pp-ck'), n = all.filter(c => c.checked).length;
-  const el = $('#pp-count');
-  if (el) el.textContent = `已选 ${n} / ${all.length} 题`;
-};
-window.ppSel = mode => {
-  $$('.pp-ck').forEach(c => { c.checked = mode === 'all' ? true : mode === 'none' ? false : !c.checked; });
-  ppCount();
-};
-window.ppQuick = days => {
-  const from = $('#pp-from'), to = $('#pp-to');
-  if (!days) { from.value = ''; to.value = ''; ppRender(); return; }
-  const iso = dt => new Date(dt.getTime() - dt.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
-  const now = new Date();
-  from.value = iso(new Date(now.getTime() - days * 864e5));
-  to.value = iso(now);
+function ppRangeText() {
+  if (!PP) return '';
+  if (PP.range === 'all') return '全部时间';
+  if (PP.range === '7') return '近 7 天';
+  if (PP.range === '30') return '近 30 天';
+  if (PP.range === 'month') return '本月';
+  if (PP.range === 'custom') {
+    if (PP.from && PP.to && PP.from === PP.to) return PP.from;
+    return (PP.from || '最早') + ' 至 ' + (PP.to || '今天');
+  }
+  return '';
+}
+
+window.openPrintPicker = async (targetId, mode) => {
+  mode = mode || 'print';
+  const tid = String(targetId || 'all');
+  let qs = [], u = null;
+  try {
+    if (tid === 'all') qs = (S.data.questions || []).slice();
+    else { const d = await loadData(tid); qs = (d.questions || []).slice(); u = d.user; }
+  } catch (e) { return toast('读取错题失败：' + e.message, 'err'); }
+  if (!qs.length) return toast('还没有错题可以' + (mode === 'word' ? '导出' : '打印'), 'err');
+  const present = SUBJECTS.filter(s => qs.some(q => q.subject === s));
+  PP = { tid, mode, user: u, range: '30', from: '', to: '', all: qs, subs: present.slice(), sel: new Set() };
+  // 近 30 天若一道题都没有，自动退化为「全部」，避免一打开就是空列表
+  PP.sel = new Set();
+  if (!ppFiltered().length) { PP.range = 'all'; }
+  PP.sel = new Set(ppFiltered().map(q => q.id));
+  openModal(`
+    <button class="modal-close" onclick="closeModal()">×</button>
+    <h2>${mode === 'word' ? '📝 导出错题本 Word' : '🖨️ 打印错题本'} —— 选范围、挑题目</h2>
+    <div style="font-size:12.5px;color:var(--ink-2);margin-bottom:10px">先选时间范围与学科，再在下面<b>逐题勾选</b>要${mode === 'word' ? '导出' : '打印'}的题（默认全选）。生成后可直接打印或另存为 PDF。</div>
+    <div class="pp-bar">
+      <label style="font-size:13px">时间范围
+        <select id="pp-range" onchange="ppSetRange(this.value)">
+          <option value="all">全部</option>
+          <option value="7">近 7 天</option>
+          <option value="30">近 30 天</option>
+          <option value="month">本月</option>
+          <option value="custom">自定义区间</option>
+        </select>
+      </label>
+      <span id="pp-custom" style="display:none;font-size:13px">
+        <input type="date" id="pp-from" onchange="ppSetDate()"> 至 <input type="date" id="pp-to" onchange="ppSetDate()">
+      </span>
+      <button class="btn ghost sm" onclick="ppQuick(0)">今天</button>
+      <button class="btn ghost sm" onclick="ppQuick(1)">昨天</button>
+    </div>
+    <div id="pp-subs" style="display:flex;flex-wrap:wrap;gap:12px;margin:8px 0"></div>
+    <div class="pp-tools">
+      <label style="font-size:13px"><input type="checkbox" id="pp-allck" onchange="ppToggleAll(this.checked)"> 全选当前列表</label>
+      <button class="btn ghost sm" onclick="ppReverse()">反选</button>
+      <span id="pp-cnt" style="font-size:12.5px;color:var(--ink-2)"></span>
+      <span style="margin-left:auto;font-size:12px;color:var(--ink-2)">当前范围共 <b id="pp-total">0</b> 题</span>
+    </div>
+    <div id="pp-list" class="pp-list"></div>
+    <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:12px">
+      <button class="btn ghost" onclick="closeModal()">取消</button>
+      <button class="btn" onclick="ppGenerate()">${mode === 'word' ? '📝 生成 Word 文档' : '🖨️ 生成打印版'}</button>
+    </div>`);
+  $('#pp-range').value = PP.range;
   ppRender();
 };
-window.doPrintBank = async () => {
-  const ids = $$('.pp-ck').filter(c => c.checked).map(c => c.value);
-  if (!ids.length) return toast('请至少勾选一道题', 'err');
-  const qs = (PPR.all || []).filter(q => ids.includes(q.id));
-  closeModal();
-  if (PPR.targetId === 'all') return printMergedBank(qs);
-  const u = PPR.user || S.user;
-  printHtml(`🌸 ${esc(u.name)} 的错题本`, `
-    <div class="p-sub">${esc(u.grade || '')} ${esc(u.school || '')} ｜ ${today()} ｜ 共 ${qs.length} 题（${[...new Set(qs.map(q => q.subject))].join('、')}）｜ 桃花岛 · 逍遥错题铺</div>
-    ${subjectSections(qs)}`);
+
+window.ppSetRange = v => {
+  if (!PP) return;
+  PP.range = v;
+  const c = $('#pp-custom');
+  if (c) c.style.display = v === 'custom' ? '' : 'none';
+  if (v === 'custom') {
+    if (!$('#pp-from').value) { $('#pp-from').value = PP.from || ppDay(30); PP.from = $('#pp-from').value; }
+    if (!$('#pp-to').value) { $('#pp-to').value = PP.to || today(); PP.to = $('#pp-to').value; }
+  }
+  PP.sel = new Set(ppFiltered().map(q => q.id));
+  ppRender();
 };
+window.ppSetDate = () => {
+  if (!PP) return;
+  PP.from = $('#pp-from').value; PP.to = $('#pp-to').value;
+  PP.sel = new Set(ppFiltered().map(q => q.id));
+  ppRender();
+};
+window.ppQuick = d => {
+  if (!PP) return;
+  const day = ppDay(d);
+  PP.range = 'custom'; PP.from = day; PP.to = day;
+  $('#pp-range').value = 'custom';
+  $('#pp-custom').style.display = '';
+  $('#pp-from').value = day; $('#pp-to').value = day;
+  PP.sel = new Set(ppFiltered().map(q => q.id));
+  ppRender();
+};
+function ppSubToggle(s, on) {
+  if (!PP) return;
+  if (on) { if (!PP.subs.includes(s)) PP.subs.push(s); }
+  else PP.subs = PP.subs.filter(x => x !== s);
+  PP.sel = new Set(ppFiltered().map(q => q.id));
+  ppRender();
+}
+window.ppToggleAll = on => {
+  if (!PP) return;
+  const list = ppFiltered();
+  if (on) list.forEach(q => PP.sel.add(q.id));
+  else list.forEach(q => PP.sel.delete(q.id));
+  ppRender(true);
+};
+window.ppReverse = () => {
+  if (!PP) return;
+  ppFiltered().forEach(q => { if (PP.sel.has(q.id)) PP.sel.delete(q.id); else PP.sel.add(q.id); });
+  ppRender(true);
+};
+window.ppPick = (id, on) => {
+  if (!PP) return;
+  if (on) PP.sel.add(id); else PP.sel.delete(id);
+  ppRender(true);
+};
+function ppRender(keepScroll) {
+  if (!PP) return;
+  const listEl = $('#pp-list'); if (!listEl) return;
+  const sc = keepScroll ? listEl.scrollTop : 0;
+  // 学科
+  const sd = $('#pp-subs');
+  if (sd) sd.innerHTML = SUBJECTS.map(s => {
+    const n = PP.all.filter(q => q.subject === s).length;
+    if (!n) return '';
+    return `<label style="font-size:13px"><input type="checkbox" ${PP.subs.includes(s) ? 'checked' : ''} onchange="ppSubToggle('${s}',this.checked)"> ${SUB_ICON[s] || ''}${s}<span style="color:var(--ink-2);font-size:11.5px"> ${n}</span></label>`;
+  }).join('');
+  const list = ppFiltered();
+  const LIMIT = 400;
+  const shown = list.slice(0, LIMIT);
+  listEl.innerHTML = shown.length ? shown.map(q => {
+    const d = String(q.createdAt || '').slice(5, 10).replace('-', '/');
+    const on = PP.sel.has(q.id);
+    const txt = String(q.content || '').replace(/\s+/g, ' ').slice(0, 46);
+    return `<label class="pp-item${on ? ' on' : ''}">
+      <input type="checkbox" ${on ? 'checked' : ''} onchange="ppPick('${q.id}',this.checked)">
+      <span class="pp-d">${d}</span>
+      <span class="pp-s">${SUB_ICON[q.subject] || ''}${esc(q.subject)}</span>
+      <span class="pp-t">${esc(txt)}${String(q.content || '').length > 46 ? '…' : ''}${q.figureImg ? ' <b style="color:#c95f7d">🖼️</b>' : ''}</span>
+      <span class="pp-m">${esc(q.knowledgePoint || '')}</span>
+    </label>`;
+  }).join('') : '<div style="padding:18px;text-align:center;color:var(--ink-2);font-size:13px">这个范围内没有错题，换个时间范围试试</div>';
+  if (list.length > LIMIT) listEl.innerHTML += `<div style="padding:8px;font-size:12px;color:#a33;text-align:center">仅显示前 ${LIMIT} 条，请缩小时间范围</div>`;
+  const cnt = $('#pp-cnt'); if (cnt) cnt.textContent = '已勾选 ' + PP.sel.size + ' 题';
+  const tot = $('#pp-total'); if (tot) tot.textContent = list.length;
+  const ck = $('#pp-allck');
+  if (ck) ck.checked = list.length > 0 && list.every(q => PP.sel.has(q.id));
+  listEl.scrollTop = sc;
+}
+window.ppGenerate = () => {
+  if (!PP) return;
+  const picked = PP.all.filter(q => PP.sel.has(q.id));
+  if (!picked.length) return toast('请至少勾选一道题', 'err');
+  const mode = PP.mode, tid = PP.tid;
+  const rng = ppRangeText();
+  const subs = SUBJECTS.filter(s => picked.some(q => q.subject === s));
+  closeConfirmed();
+  const stamp = today() + (rng && rng !== '全部时间' ? ' · 范围 ' + rng : '');
+  let title, body;
+  if (tid === 'all') {
+    title = '🌸 全部学生的错题本';
+    body = `<div class="p-sub">${stamp} ｜ 共 ${picked.length} 题（${subs.join('、')}）｜ 桃花岛 · 逍遥错题铺</div>` + ppMergedSections(picked);
+  } else {
+    const u = PP.user || {};
+    title = `🌸 ${esc(u.name || '')} 的错题本`;
+    body = `<div class="p-sub">${esc(u.grade || '')} ${esc(u.school || '')} ｜ ${stamp} ｜ 共 ${picked.length} 题（${subs.join('、')}）｜ 桃花岛 · 逍遥错题铺</div>` + subjectSections(picked);
+  }
+  if (mode === 'word') return downloadWord(title, body);
+  printHtml(title, body);
+};
+// 按学生分组（「全部学生」视图用），保持与科目分组一致
+function ppMergedSections(picked) {
+  const kids = students();
+  return kids.map(k => {
+    const kqs = picked.filter(q => q.userId === k.id);
+    if (!kqs.length) return '';
+    return `<h2 style="margin:16px 0 6px">👤 ${esc(nick(k.name))}（${esc(k.grade)}）· ${kqs.length} 道</h2>` + subjectSections(kqs);
+  }).join('');
+}
 function subjectSections(qs) {
   return SUBJECTS.filter(s => qs.some(q => q.subject === s)).map(s => {
     const list = qs.filter(q => q.subject === s).sort((a, b) => a.createdAt < b.createdAt ? -1 : 1);
     return `<h3 style="margin:18px 0 8px;border-bottom:2px solid #c95f7d;padding-bottom:4px">${SUB_ICON[s] || ''} ${s}（${list.length} 道）</h3>` +
       list.map((q, i) => `<div class="pq"><span class="pn">${i + 1}.【${esc(q.qtype)}·${esc(q.knowledgePoint)}·${'⭐'.repeat(q.difficulty)}·${q.points || 5}分】</span>
       ${q.status === 'mastered' ? '✅' : ''}<br>${esc(q.content)}
+      ${q.figureImg ? `<div style="margin:6px 0"><img src="${q.figureImg}" style="max-width:300px;max-height:260px;display:block;border-radius:4px"></div>` : ''}
       ${q.hasFigure && q.figureDesc ? `<br><i>（图：${esc(q.figureDesc)}）</i>` : ''}
       ${(q.images || []).map(im => `<img src="${im}" style="max-width:300px;display:block;margin:6px 0">`).join('')}
       ${q.answer ? `<br><b>解析：</b>${esc(q.answer)}` : ''}<br>
       <small style="color:#999">错因：${esc(q.errorCause || '未归因')} ｜ 已错 ${q.wrongCount} 次 ｜ 掌握度 ${q.mastery}%</small></div>`).join('');
   }).join('');
 }
-function printMergedBank(qs) {
-  if (!qs || !qs.length) return toast('没有可打印的题目', 'err');
+function printMergedBank(subs, mode) {
+  mode = mode || 'print';
+  const qs = (S.data.questions || []).filter(q => subs.includes(q.subject));
+  if (!qs.length) return toast('所选学科暂时没有错题', 'err');
   const kids = students();
-  printHtml('🌸 全部学生的错题本', `
-    <div class="p-sub">${today()} ｜ 共 ${qs.length} 题（${[...new Set(qs.map(q => q.subject))].join('、')}）｜ 桃花岛 · 逍遥错题铺</div>
+  const title = '🌸 全部学生的错题本';
+  const body = `
+    <div class="p-sub">${today()} ｜ 共 ${qs.length} 题（${subs.join('、')}）｜ 桃花岛 · 逍遥错题铺</div>
     ${kids.map(k => {
       const kqs = qs.filter(q => q.userId === k.id);
       if (!kqs.length) return '';
       return `<h2 style="margin:16px 0 6px">👤 ${esc(nick(k.name))}（${esc(k.grade)}）· ${kqs.length} 道</h2>` + subjectSections(kqs);
-    }).join('')}`);
+    }).join('')}`;
+  if (mode === 'word') return downloadWord(title, body);
+  printHtml(title, body);
 }
 window.printKidBank = async kidId => { openPrintPicker(kidId); };
 window.printKidAnalysis = async kidId => {
@@ -3510,31 +4210,135 @@ window.printKidAnalysis = async kidId => {
 // =====================================================
 // 通用：模态 / 打印
 // =====================================================
-function openModal(html) { $('#modal-root').innerHTML = `<div class="modal-mask" onclick="if(event.target===this)closeModal()"><div class="modal">${html}</div></div>`; }
-window.closeModal = () => { $('#modal-root').innerHTML = ''; };
+// v3.1 浮窗保护：点遮罩不关闭；关闭前确认未保存改动；表单草稿自动保存（localStorage）
+let MODAL_SNAPSHOT = null;
+function draftKey(scope, field) { return 'tp_draft|' + scope + '|' + field; }
+function setupDraftAutosave(scope) {
+  scope = String(scope || '');
+  if (!scope) { MODAL_SNAPSHOT = null; return; }
+  const root = $('#modal-root');
+  const els = [...root.querySelectorAll('[data-draft]')];
+  els.forEach(el => {
+    const key = draftKey(scope, el.dataset.draft);
+    const saved = localStorage.getItem(key);
+    if (saved !== null) {                       // 重新打开同一浮窗时自动恢复草稿
+      if (el.type === 'checkbox') el.checked = saved === '1';
+      else el.value = saved;
+    }
+    const save = () => {
+      const v = el.type === 'checkbox' ? (el.checked ? '1' : '0') : el.value;
+      if (v) localStorage.setItem(key, v); else localStorage.removeItem(key);
+    };
+    el.addEventListener('input', save);
+    el.addEventListener('change', save);
+  });
+  MODAL_SNAPSHOT = els.map(el => el.type === 'checkbox' ? el.checked : el.value);
+}
+function modalChanged() {
+  if (!MODAL_SNAPSHOT) return false;
+  const root = $('#modal-root'); if (!root) return false;
+  const els = [...root.querySelectorAll('[data-draft]')];
+  if (els.length !== MODAL_SNAPSHOT.length) return true;
+  return els.some((el, i) => (el.type === 'checkbox' ? el.checked : el.value) !== MODAL_SNAPSHOT[i]);
+}
+function clearDrafts(scope) {
+  const p = 'tp_draft|' + scope + '|';
+  Object.keys(localStorage).filter(k => k.startsWith(p)).forEach(k => localStorage.removeItem(k));
+}
+window.clearDrafts = clearDrafts;
+function openModal(html, draftScope) {
+  $('#modal-root').innerHTML = '<div class="modal-mask"><div class="modal">' + html + '</div></div>';
+  setupDraftAutosave(draftScope);
+}
+function doCloseModal() { MODAL_SNAPSHOT = null; $('#modal-root').innerHTML = ''; }
+// 用户主动关闭（× 按钮/取消按钮）：有未保存改动先确认（草稿已自动暂存，重开可恢复）
+window.closeModal = () => {
+  if (MODAL_SNAPSHOT && modalChanged()) {
+    if (!confirm('浮窗里有未保存的修改（已自动暂存草稿，重新打开可恢复）。确定要关闭吗？')) return;
+  }
+  doCloseModal();
+};
+// 程序化静默关闭（保存/删除/恢复成功后自动关，不弹确认）
+window.closeConfirmed = () => { doCloseModal(); };
+// v3.1：打印/导出统一样式（printHtml 弹窗与 Word 导出共用同一套 CSS）
+const PRINT_CSS = `body{font-family:"Microsoft YaHei",serif;max-width:760px;margin:24px auto;padding:0 18px;color:#333;line-height:1.8}
+h2{text-align:center;font-size:21px;margin-bottom:4px}.p-sub{text-align:center;font-size:12px;color:#888;margin-bottom:22px}
+.pq{margin:16px 0;font-size:14px;page-break-inside:avoid}.pn{font-weight:700;color:#c95f7d}
+.report-line{display:flex;justify-content:space-between;padding:8px 4px;border-bottom:1px dashed #e5c9d2;font-size:14px}
+.bar-row{display:flex;align-items:center;gap:9px;margin:7px 0;font-size:12.5px}.bl{width:150px;text-align:right;color:#777}
+.bar-track{flex:1;background:#f6ecef;border-radius:5px;height:15px;overflow:hidden}
+.bar-fill{height:100%;background:linear-gradient(90deg,#e8879f,#c95f7d)}
+.insight{background:#fdf6e7;border-left:4px solid #d9a441;padding:12px 16px;border-radius:8px}
+table.tb{width:100%;border-collapse:collapse;font-size:12.5px;margin:6px 0}
+.tb th{background:#fdf1f4;color:#c95f7d;padding:6px 8px;text-align:left}
+.tb td{padding:6px 8px;border-bottom:1px solid #f0dde3;vertical-align:top}
+del{color:#c2305a;background:#fdeef1;text-decoration:line-through}
+ins{color:#2e8b5e;background:#ecf8f1;text-decoration:none}
+mark{background:#fdf0c8;padding:0 2px}
+.tag{display:inline-block;padding:1px 8px;border-radius:12px;font-size:11px;background:#fdf1f4;color:#c95f7d;border:1px solid #f0dde3;margin:1px}`;
+// ---------- v3.1 统一 Word 下载器（html-docx-js，CDN 三级回退；生成真实可编辑 .docx） ----------
+const HTML_DOCX_CDNS = [
+  'https://cdn.jsdelivr.net/npm/html-docx-js@0.3.1/dist/html-docx.js',
+  'https://cdnjs.cloudflare.com/ajax/libs/html-docx-js/0.3.1/html-docx.min.js',
+  'https://unpkg.com/html-docx-js@0.3.1/dist/html-docx.js'
+];
+function loadHtmlDocx() {
+  return new Promise((res, rej) => {
+    if (window.htmlDocx) return res(window.htmlDocx);
+    let i = 0;
+    const next = () => {
+      if (i >= HTML_DOCX_CDNS.length) return rej(new Error('CDN 加载失败'));
+      const s = document.createElement('script');
+      s.src = HTML_DOCX_CDNS[i++];
+      s.onload = () => window.htmlDocx ? res(window.htmlDocx) : next();
+      s.onerror = next;
+      document.head.appendChild(s);
+    };
+    next();
+  });
+}
+// 组装完整 HTML 文档（html-docx-js 要求 html/head/body 完整结构 + 内联样式）
+function docxHtml(title, bodyHtml) {
+  return '<!DOCTYPE html><html xmlns:o="urn:schemas-microsoft-com:office:office" '
+    + 'xmlns:w="urn:schemas-microsoft-com:office:word"><head><meta charset="utf-8">'
+    + '<title>' + title + '</title><style>' + PRINT_CSS + '</style></head>'
+    + '<body><h2>' + title + '</h2>' + bodyHtml + '</body></html>';
+}
+async function downloadWord(title, bodyHtml) {
+  try {
+    toast('正在生成 Word 文档…', 'ok');
+    const hd = await loadHtmlDocx();
+    const blob = hd.asBlob(docxHtml(title, bodyHtml)); // application/vnd.openxmlformats-officedocument.wordprocessingml.document
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = (String(title).replace(/[\\/:*?"<>|]/g, '').trim() || '桃花岛导出') + '.docx';
+    document.body.appendChild(a); a.click(); a.remove();
+    toast('Word 文档已开始下载（可用 Word/WPS 直接编辑）', 'ok');
+  } catch (e) {
+    toast('Word 组件加载失败（网络异常）。可行替代：点「🖨️ 打印」→ 目标打印机选「另存为 PDF」', 'err');
+  }
+}
+window.downloadWord = downloadWord;
 function printHtml(title, body) {
   const w = window.open('', '_blank');
   if (!w) return toast('浏览器拦截了弹出窗口，请允许弹窗后重试', 'err');
   w.document.write(`<!DOCTYPE html><html lang="zh-CN"><head><meta charset="UTF-8"><title>${title}</title>
-    <style>body{font-family:"Microsoft YaHei",serif;max-width:760px;margin:24px auto;padding:0 18px;color:#333;line-height:1.8}
-    h2{text-align:center;font-size:21px;margin-bottom:4px}.p-sub{text-align:center;font-size:12px;color:#888;margin-bottom:22px}
-    .pq{margin:16px 0;font-size:14px;page-break-inside:avoid}.pn{font-weight:700;color:#c95f7d}
-    .report-line{display:flex;justify-content:space-between;padding:8px 4px;border-bottom:1px dashed #e5c9d2;font-size:14px}
-    .bar-row{display:flex;align-items:center;gap:9px;margin:7px 0;font-size:12.5px}.bl{width:150px;text-align:right;color:#777}
-    .bar-track{flex:1;background:#f6ecef;border-radius:5px;height:15px;overflow:hidden}
-    .bar-fill{height:100%;background:linear-gradient(90deg,#e8879f,#c95f7d)}
-    .insight{background:#fdf6e7;border-left:4px solid #d9a441;padding:12px 16px;border-radius:8px}
-    table.tb{width:100%;border-collapse:collapse;font-size:12.5px;margin:6px 0}
-    .tb th{background:#fdf1f4;color:#c95f7d;padding:6px 8px;text-align:left}
-    .tb td{padding:6px 8px;border-bottom:1px solid #f0dde3;vertical-align:top}
-    del{color:#c2305a;background:#fdeef1;text-decoration:line-through}
-    ins{color:#2e8b5e;background:#ecf8f1;text-decoration:none}
-    mark{background:#fdf0c8;padding:0 2px}
-    .tag{display:inline-block;padding:1px 8px;border-radius:12px;font-size:11px;background:#fdf1f4;color:#c95f7d;border:1px solid #f0dde3;margin:1px}
+    <style>${PRINT_CSS}
     @media print{button{display:none}}</style></head><body><h2>${title}</h2>${body}
     <div id="p-actions" style="text-align:center;margin:24px"><button onclick="window.print()" style="padding:10px 30px;font-size:15px;background:#c95f7d;color:#fff;border:none;border-radius:8px;cursor:pointer">🖨️ 打印</button>
-    <button id="btn-pdf" onclick="downloadPdf()" style="padding:10px 30px;font-size:15px;background:#4a7dbd;color:#fff;border:none;border-radius:8px;cursor:pointer;margin-left:12px">📄 下载PDF</button></div>
-    <script>window.__pdfFb = function(u){ var s = document.createElement('script'); s.src = u; document.head.appendChild(s); };</script>
+    <button id="btn-pdf" onclick="downloadPdf()" style="padding:10px 30px;font-size:15px;background:#4a7dbd;color:#fff;border:none;border-radius:8px;cursor:pointer;margin-left:12px">📄 下载PDF</button>
+    <button id="btn-docx" onclick="downloadWordFromPrint()" style="padding:10px 30px;font-size:15px;background:#3d9e6a;color:#fff;border:none;border-radius:8px;cursor:pointer;margin-left:12px">📝 下载Word</button></div>
+    <script>
+    function collectBody(){ var s=''; for (var i=0;i<document.body.children.length;i++){ var el=document.body.children[i];
+      if (el.id==='p-actions'||el.tagName==='SCRIPT') continue; s += el.outerHTML; } return s; }
+    function downloadWordFromPrint(){
+      try {
+        if (window.opener && window.opener.downloadWord) { window.opener.downloadWord(document.title, collectBody()); return; }
+      } catch(e) {}
+      alert('当前窗口无法调用导出组件（弹窗被浏览器隔离）。可行替代：点「🖨️ 打印」→ 目标打印机选「另存为 PDF」，或复制内容到 Word。');
+    }
+    <\/script>
+    <script>window.__pdfFb = function(u){ var s = document.createElement('script'); s.src = u; document.head.appendChild(s); };<\/script>
     <script src="https://cdn.jsdelivr.net/npm/html2canvas@1.4.1/dist/html2canvas.min.js" onerror="__pdfFb('https://unpkg.com/html2canvas@1.4.1/dist/html2canvas.min.js')"></script>
     <script src="https://cdn.jsdelivr.net/npm/jspdf@2.5.1/dist/jspdf.umd.min.js" onerror="__pdfFb('https://unpkg.com/jspdf@2.5.1/dist/jspdf.umd.min.js')"></script>
     <script>
@@ -3627,6 +4431,11 @@ window.printBank = () => {
   const target = S.user.role === 'admin' ? S.bankKid : S.user.id;
   openPrintPicker(target);
 };
+// v3.1：错题本 Word 文档下载（与打印错题本同一学科筛选流程，产出可编辑 .docx）
+window.printBankWord = () => {
+  const target = S.user.role === 'admin' ? S.bankKid : S.user.id;
+  openPrintPicker(target, 'word');
+};
 
 // ---------- 启动 ----------
 (async function init() {
@@ -3635,7 +4444,7 @@ window.printBank = () => {
   const isLocal = ['localhost', '127.0.0.1'].includes(location.hostname);
   if (isLocal && qp.get('autologin')) {
     try {
-      const r = await api('/api/login', 'POST', { username: qp.get('autologin'), password: (window.__AUTOLOGIN_PWD || {})[qp.get('autologin')] || '' });
+      const r = await api('/api/login', 'POST', { username: qp.get('autologin'), password: ({ ayao: '654321', atong: '123456', sier: '824502' })[qp.get('autologin')] || '123456' });
       S.token = r.token; S.user = r.user;
       localStorage.setItem('tp_token', r.token); localStorage.setItem('tp_user', JSON.stringify(r.user));
       await loadData(); renderShell();
@@ -3655,3 +4464,297 @@ window.printBank = () => {
   }
   viewLogin();
 })();
+
+// =====================================================
+// 刷新（Refresh）· 每日资讯卡片 v2.0
+// 范围硬约束：不做积分/等级/收集/掉落/连击/赛季/排行/分享/视频；
+// 用户侧已读与反馈状态只存 localStorage，不落库、不影响错题模块。
+// =====================================================
+const RCAT = {
+  boss: { name: '今日 Boss', ic: '🌍', cls: 'rf-boss' },
+  ai:   { name: 'AI 前线',   ic: '🤖', cls: 'rf-ai' },
+  tech: { name: '硬核装备库', ic: '🚀', cls: 'rf-tech' },
+  fun:  { name: '沙雕补给箱', ic: '🎁', cls: 'rf-fun' }
+};
+const RF_READ_KEY = 'tp_refresh_read';       // 按 cycle_key 分桶（如 "2026-10-09-d1"），每天换新桶
+let RF_DATA = null;        // 最近一次 /api/refresh/today 的载荷
+let RF_POLL = null;
+
+function rfReadMap() { try { return JSON.parse(localStorage.getItem(RF_READ_KEY) || '{}') || {}; } catch (e) { return {}; } }
+// 桶键用 cycle_key；旧数据（publish_date / -c## 格式）回落兼容
+function rfReadSet(bucket) {
+  const m = rfReadMap();
+  const legacy = String(bucket).split('-d')[0].split('-c')[0];
+  return new Set(Array.isArray(m[bucket]) ? m[bucket] : (Array.isArray(m[legacy]) ? m[legacy] : []));
+}
+function rfMarkRead(bucket, id) {
+  const m = rfReadMap();
+  const arr = Array.isArray(m[bucket]) ? m[bucket].slice() : [];
+  if (!arr.includes(id)) arr.push(id);
+  m[bucket] = arr;
+  Object.keys(m).sort().slice(0, -30).forEach(k => delete m[k]);   // 只留最近 30 个内容日
+  try { localStorage.setItem(RF_READ_KEY, JSON.stringify(m)); } catch (e) {}
+}
+function rfStopPoll() { if (RF_POLL) { clearTimeout(RF_POLL); RF_POLL = null; } }
+function rfTags(t) { return t ? t.replace(/[[\]]/g, '') : ''; }
+function rfPlain(s) { return String(s == null ? '' : s).replace(/<[^>]*>/g, ''); }
+function rfCopy(text, label) {
+  const done = ok => toast(ok ? (label || '已复制') : '复制失败，请长按选中', ok ? 'ok' : 'err');
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(text).then(() => done(true)).catch(() => fallback());
+  } else fallback();
+  function fallback() {
+    const ta = document.createElement('textarea');
+    ta.value = text; ta.style.cssText = 'position:fixed;left:-9999px';
+    document.body.appendChild(ta); ta.select();
+    let ok = false; try { ok = document.execCommand('copy'); } catch (e) {}
+    ta.remove(); done(ok);
+  }
+}
+
+// ---------- 主视图 ----------
+async function viewRefresh() {
+  rfStopPoll();
+  // v5.0：给 body 加标记类，供移动端 CSS 精准收紧内边距（等价于 :has()，兼容老 Safari）
+  if (document.body) document.body.classList.add('rf-page');
+  $('#main').innerHTML = `
+    <div class="page-title">🛰️ 刷新 · 今日份的热闹</div>
+    <div class="rf-hint">🌅 每天早上 9 点自动更新一次，条条都是挑过的<span id="rf-next"></span></div>
+    <div class="page-sub" id="rf-sub">正在读取今日内容…</div>
+    <div id="rf-body"><div class="rf-loading"><span class="skel-spin"></span> 正在翻今天的牌…</div></div>`;
+  await rfLoad(true, 0);
+}
+async function rfLoad(allowTrigger, tries) {
+  let d;
+  try { d = await api('/api/refresh/today'); }
+  catch (e) {
+    $('#rf-sub').textContent = '读取失败（不影响其它栏目）';
+    $('#rf-body').innerHTML = `<div class="rf-empty">😶 内容暂时读不到：${esc(e.message)} <a href="javascript:void(0)" onclick="viewRefresh()">重试</a></div>`;
+    return;
+  }
+  RF_DATA = d;
+  const cards = d.cards || [];
+  if (!cards.length) {
+    if (allowTrigger) api('/api/refresh/trigger-daily', 'POST', {}).catch(() => {});
+    const t = tries || 0;
+    $('#rf-sub').textContent = d.publish_date + ' ｜ 正在准备今天的内容…';
+    // v5.0：刷新动效改「翻牌」，不是转圈loading
+    $('#rf-body').innerHTML = `<div class="rf-loading">
+      <div class="rf-deal">
+        <div class="rf-deal-card c1">🗞️</div><div class="rf-deal-card c2">🌏</div><div class="rf-deal-card c3">🤖</div>
+      </div>
+      <div>正在翻今天的牌…</div>
+      <div style="font-size:12.5px;color:var(--ink-2);margin-top:8px">第一次通常要等十几秒到一分钟${t > 6 ? '（还在抓，稍等一下）' : ''}</div></div>`;
+    if (t < 22) {
+      rfStopPoll();
+      RF_POLL = setTimeout(() => { if (S.tab === 'refresh') rfLoad(false, t + 1); }, 4000);
+    } else {
+      $('#rf-body').innerHTML = `<div class="rf-empty">今天的内容还没到位 😴 <a href="javascript:void(0)" onclick="viewRefresh()">再试一次</a></div>`;
+    }
+    return;
+  }
+  rfStopPoll();
+  rfRender(d);
+  const tu = tries || 0;
+  if ((d.upgrading || d.upgradable > 0) && tu < 16) {
+    RF_POLL = setTimeout(() => { if (S.tab === 'refresh') rfLoad(false, tu + 1); }, 8000);
+  }
+}
+function rfRender(d) {
+  const cards = d.cards || [];
+  const bucket = d.cycle_key || d.publish_date;
+  const read = rfReadSet(bucket);
+  const readCnt = cards.filter(c => read.has(c.id)).length;
+  const total = cards.length;
+  const allDone = total > 0 && readCnt >= total;
+  const staleCnt = d.stale_cnt || cards.filter(c => c.stale).length;
+  const staleNote = d.is_stale ? ` ｜ <span style="color:var(--peach-d)">这是 ${esc(d.content_date || '')} 的内容（今天那批还没刷出来）</span>` : '';
+  const genNote = d.generating ? ' ｜ <span style="color:var(--ink-2)">正在准备今天的内容…</span>' : '';
+  const upNote = (!d.generating && d.upgrading) ? ' ｜ <span style="color:var(--ink-2)">正在把素材卡升级为 AI 版…</span>' : '';
+  $('#rf-sub').innerHTML = `${esc(d.content_date || d.publish_date)} ｜ 今天已看 ${readCnt} / ${total}${staleCnt ? ` ｜ <span style="color:#c98a2e">${staleCnt} 条暂无更新</span>` : ''}${staleNote}${genNote}${upNote}`;
+  const nx = document.getElementById('rf-next');
+  if (nx && d.next_update_at) {
+    const t = new Date(d.next_update_at);
+    nx.textContent = ' ｜ 下次更新明天 ' + String(t.getHours()).padStart(2, '0') + ':' + String(t.getMinutes()).padStart(2, '0');
+  }
+
+  const ah = d.ai_health || {};
+  const hCls = ah.ok ? 'ok' : (ah.kind === 'nokey' ? 'err' : (ah.kind === 'limit' ? 'warn' : 'err'));
+  const hTxt = ah.ok ? '🟢 AI 通道正常'
+    : ah.kind === 'nokey' ? '🔴 未配置 AI Key（请家长在教练室配置）'
+      : ah.kind === 'limit' ? '🟡 AI 通道限流中，额度恢复后会自动升级'
+        : '🔴 AI 通道暂时异常，将自动重试';
+  const health = `<div class="rf-health ${hCls}"><span>${hTxt}</span>${d.upgradable ? `<span>· 待升级 ${d.upgradable} 张</span>` : ''}</div>`;
+
+  // v5.0：栏目顺序按后端 categories 下发（不再依赖前端硬编码顺序）
+  const catKeys = (d.categories && d.categories.length ? d.categories.map(c => c.key) : ['boss', 'ai', 'tech', 'fun']);
+  const groups = catKeys.map(k => ({ k, list: cards.filter(c => c.category === k) })).filter(g => g.list.length);
+  $('#rf-body').innerHTML = `
+    ${allDone ? `<div class="rf-clear">🎉 今天的 ${total} 张全部看完，明天早上 9 点再见！</div>` : ''}
+    ${health}
+    <div class="rf-prog"><div class="rf-prog-fill" style="width:${total ? Math.round(readCnt / total * 100) : 0}%"></div></div>
+    ${groups.map(g => `
+      <div class="rf-sec ${(RCAT[g.k] || {}).cls || ''}">
+        <div class="rf-sec-h"><b>${RCAT[g.k].ic} ${esc(RCAT[g.k].name)}</b><span>${g.list.length} 条</span></div>
+        <div class="rf-grid">${g.list.map((c, i) => rfCardHtml(c, read.has(c.id), i)).join('')}</div>
+      </div>`).join('')}
+    ${d.degraded ? `<div class="rf-note">说明：今天部分卡片是「素材卡」（AI 改写通道暂不可用），文字为信源原文摘要。${d.upgradable ? ' 通道恢复后会自动升级为 AI 改写版；也可以点下面的按钮立刻重试。' : ''}</div>` : ''}
+    <div class="rf-foot">
+      <span>每天 09:00 自动更新一批 · 今天共 ${total} 条 · 内容每天${staleCnt ? '有' : ''} 少量更新</span>
+      <span style="display:flex;gap:8px">
+        ${d.upgradable ? `<button class="btn ghost sm rf-btn" onclick="rfUpgrade()">🔄 立即重试 AI 改写</button>` : ''}
+      </span>
+    </div>`;
+  // v5.0：卡片入场动效（错落延迟 + 渐入上浮）
+  if (window.requestAnimationFrame) {
+    const els = document.querySelectorAll('#rf-body .rf-card');
+    els.forEach((el, i) => { el.style.animationDelay = Math.min(i * 45, 500) + 'ms'; el.classList.add('rf-in'); });
+  }
+}
+// v3.2：手动触发就地升级（额度恢复后把素材卡刷回 AI 改写版），随后重载视图
+window.rfUpgrade = async () => {
+  try {
+    const r = await api('/api/refresh/upgrade', 'POST', { force: true });
+    if (r.skipped) {
+      const why = r.reason === 'nothing_to_upgrade' ? '今天没有需要升级的素材卡'
+        : r.reason === 'cooldown' ? '刚好在冷却时间内，稍等一两分钟再试'
+          : r.reason === 'daily_cap' ? '今日自动升级次数已用满，明天会继续'
+            : (r.reason === 'busy' ? '正在处理中，请稍候' : r.reason || '暂无需升级');
+      return toast('暂未升级：' + why, 'ok');
+    }
+    toast('正在重试 AI 改写（' + (r.targets || 0) + ' 张），请稍候…', 'ok');
+    setTimeout(() => { if (S.tab === 'refresh') rfLoad(false, 0); }, 8000);
+  } catch (e) { toast('重试失败：' + e.message, 'err'); }
+};
+function rfCardHtml(c, isRead, idx) {
+  const meta = RCAT[c.category] || { name: c.category, ic: '📌' };
+  const sum = rfPlain(c.summary || '');
+  const ej = c.extra_json || {};
+  const cover = c.cover_url
+    ? `<div class="rf-cover img"><img src="${esc(c.cover_url)}" alt="" loading="lazy" referrerpolicy="no-referrer"
+        onerror="this.parentNode.classList.remove('img');this.parentNode.textContent='${meta.ic}'"></div>`
+    : `<div class="rf-cover">${meta.ic}</div>`;
+  // v5.0：卡片角标提示特殊类型（Boss 聚合卡 / 英语可复制 / 谜语 /暂无更新）
+  const badge = c.stale ? '<span class="rf-flag stale">今日暂无更新</span>'
+    : ej.briefs ? '<span class="rf-flag hot">10 条快讯</span>'
+      : ej.copyable ? '<span class="rf-flag copy">📋 可复制</span>'
+        : ej.riddle ? '<span class="rf-flag think">🧠 猜一猜</span>' : '';
+  // v5.0：错落式排布——按序号给偶数张轻微旋转/下移，打破四平八稳的网格感
+  const tilt = (idx != null && idx % 2 === 1) ? ' rf-tilt-b' : (idx != null && idx % 3 === 2 ? ' rf-tilt-c' : '');
+  return `<div class="rf-card${isRead ? ' read' : ''}${tilt}" onclick="rfOpenCard('${c.id}')">
+    ${cover}
+    <div class="rf-cbody">
+      <div class="rf-title">${esc(c.title || '')}</div>
+      <div class="rf-sum">${esc(sum.slice(0, 80))}${sum.length > 80 ? '…' : ''}</div>
+      <div class="rf-meta">
+        ${c.type_label ? `<span class="rf-type">${esc(c.type_label)}</span>` : ''}
+        ${badge}
+        ${isRead ? '<span class="tag green">✅ 已看</span>' : ''}
+      </div>
+      <div class="rf-src">${c.source_name ? '📎 ' + esc(rfTags(c.source_name)) : ''}</div>
+    </div>
+  </div>`;
+}
+
+// ---------- 浮窗：按类型渲染专属内容 ----------
+function rfExtraHtml(c) {
+  const ej = c.extra_json || {};
+  const box = (inner, cls) => inner ? `<div class="rfx ${cls || ''}">${inner}</div>` : '';
+  let h = '';
+  // Boss 聚合卡：10 条快讯，国际/国内分区，每条独立链接（需求 4.1）
+  if (Array.isArray(ej.briefs) && ej.briefs.length) {
+    const grp = (g, ic, label) => {
+      const list = ej.briefs.filter(b => b.g === g);
+      if (!list.length) return '';
+      return `<div class="rfx-brief-g"><div class="rfx-brief-h">${ic} ${label}（${list.length} 条）</div>`
+        + list.map(b => `<div class="rfx-brief">
+            <div class="rfx-brief-t">${esc(b.text || '')}</div>
+            <div class="rfx-brief-m">${b.source_name ? '📎 ' + esc(b.source_name) : ''}${b.domain ? ' · ' + ({ material: '新材料', bio: '生物医药', ai: 'AI' }[b.domain] || '') : ''}</div>
+            ${b.source_url ? `<a class="rfx-link" href="${esc(b.source_url)}" target="_blank" rel="noopener">阅读原文 →</a>` : ''}
+          </div>`).join('') + '</div>';
+    };
+    h += `<div class="rfx-briefs">${grp('intl', '🌍', '国际')}${grp('dom', '🏮', '国内')}</div>`;
+  }
+  // 英语短句：逐句 + 一键复制（需求 4.4）
+  if (Array.isArray(ej.items) && ej.items.length) {
+    h += box(ej.items.map((it, i) => `<div class="rfx-en">
+        <div class="rfx-en-t"><b>${esc(it.en || '')}</b><span>${esc(it.zh || '')}</span></div>
+        ${it.scene ? `<div class="rfx-en-s">📍 ${esc(it.scene)}</div>` : ''}
+        <button class="rfx-copy" onclick="rfCopy(${JSON.stringify(String(it.en || '')).replace(/"/g, '&quot;')},'句子已复制，去写作文里用吧')">📋 复制这句</button>
+      </div>`).join(''), 'rfx-en-wrap');
+  }
+  // 谜语：谜底默认折叠，点击展开（需求 4.4）
+  if (ej.riddle || ej.answer) {
+    h += box(`<div class="rfx-riddle">
+        <button class="rfx-fold" onclick="this.parentNode.classList.toggle('open');this.querySelector('span').textContent=this.parentNode.classList.contains('open')?'收起谜底 👀':'点我看谜底 👀'"><span>点我看谜底 👀</span></button>
+        <div class="rfx-ans">${esc(ej.answer || '')}</div>
+        ${ej.hint ? `<div class="rfx-hint">💡${esc(ej.hint)}</div>` : ''}
+      </div>`, 'rfx-riddle-wrap');
+  }
+  // 未来预测：必须 1/3/5/10 年四维度（需求 4.2）
+  if (Array.isArray(ej.predictions) && ej.predictions.length) {
+    h += box(ej.predictions.map(p => `<div class="rfx-pred">
+        <div class="rfx-pred-y">${esc(p.y || '')}</div>
+        <div class="rfx-pred-b"><b>${esc(p.what || '')}</b>${p.why ? `<div>依据：${esc(p.why)}</div>` : ''}${p.to_student ? `<div class="rfx-pred-s">对你：${esc(p.to_student)}</div>` : ''}</div>
+      </div>`).join(''), 'rfx-pred-wrap');
+  }
+  // 步骤类（AI学习方法 / WorkBuddy技巧 / 方法论 / OPC闭环）
+  if (Array.isArray(ej.steps) && ej.steps.length) {
+    h += box(`<div class="rfx-steps">${ej.steps.map((s, i) => `<div class="rfx-step"><span>${i + 1}</span>${esc(String(s))}</div>`).join('')}</div>`, '');
+  }
+  if (Array.isArray(ej.loop) && ej.loop.length) {
+    h += box(`<div class="rfx-loop">${ej.loop.map((s, i) => `<div class="rfx-step"><span>${i + 1}</span>${esc(String(s))}</div>`).join('')}</div>`, '');
+  }
+  // 提示语（AI可直接复制的提示词 / 加餐技巧 / 落地做法 / 识别动作）
+  if (ej.prompt) h += box(`<div class="rfx-k">📋 可直接复制的提示词</div><div class="rfx-prompt">${esc(ej.prompt)}</div><button class="rfx-copy" onclick="rfCopy(${JSON.stringify(String(ej.prompt)).replace(/"/g, '&quot;')},'提示词已复制')">📋 复制提示词</button>`, '');
+  if (ej.tip) h += box(`<div class="rfx-tip">✨ ${esc(ej.tip)}</div>`, '');
+  if (ej.use_it) h += box(`<div class="rfx-useit">🎯 对我有什么用：${esc(ej.use_it)}</div>`, '');
+  if (ej.myth_busted) h += box(`<div class="rfx-myth">❌ 常见误解：${esc(ej.myth_busted)}</div>`, '');
+  if (ej.scene) h += box(`<div class="rfx-scene">🎬 场景：${esc(ej.scene)}</div>`, '');
+  if (ej.check) h += box(`<div class="rfx-check">🔍 下次怎么识别：${esc(ej.check)}</div>`, '');
+  if (ej.why) h += box(`<div class="rfx-why">💡 为什么值得去：${esc(ej.why)}</div>`, '');
+  if (ej.place) h += box(`<div class="rfx-place">📍 ${esc(ej.place)}${ej.country ? '（' + esc(ej.country) + '）' : ''}</div>`, '');
+  if (ej.scale) h += box(`<div class="rfx-k">📏 数量级</div><div>${esc(ej.scale)}</div>`, '');
+  if (ej.analogy) h += box(`<div class="rfx-ana">🧊打个比方：${esc(ej.analogy)}</div>`, '');
+  if (ej.case) h += box(`<div class="rfx-case">📁 真实案例：${esc(ej.case)}</div>`, '');
+  if (ej.why_it_works) h += box(`<div class="rfx-whyit">🔬 为什么有效：${esc(ej.why_it_works)}</div>`, '');
+  if (ej.subject) h += box(`<div class="rfx-sub">📚 适用学科：${esc(ej.subject)}</div>`, '');
+  // AI 前线历史「可玩」入口
+  if (ej.playable) h += box(`<b>🕹️ ${esc(ej.playable.label || '试试这个')}</b><div style="margin-top:6px">${esc(ej.playable.hint || '')}</div>${ej.playable.url ? `<div style="margin-top:8px"><a href="${esc(ej.playable.url)}" target="_blank" rel="noopener">打开 →</a></div>` : ''}`, '');
+  return h;
+}
+// ---------- 卡片浮窗 ----------
+window.rfOpenCard = id => {
+  const d = RF_DATA; if (!d) return;
+  const c = (d.cards || []).find(x => x.id === id); if (!c) return;
+  const bucket = d.cycle_key || d.publish_date;
+  rfMarkRead(bucket, id);          // 打开即自动记已读
+  rfRepaint();
+  const meta = RCAT[c.category] || { name: c.category, ic: '📌' };
+  const ej = c.extra_json || {};
+  openModal(`
+    <button class="modal-close" onclick="closeModal()">×</button>
+    ${c.cover_url ? `<img class="rfm-hero" src="${esc(c.cover_url)}" alt="" referrerpolicy="no-referrer"
+        onerror="this.style.display='none'">` : ''}
+    <div class="rfm-head">
+      <span class="tag blue">${meta.ic} ${esc(meta.name)}</span>
+      ${c.type_label ? `<span class="rf-type">${esc(c.type_label)}</span>` : ''}
+      ${c.source_name ? `<span class="tag grey">📎 ${esc(rfTags(c.source_name))}</span>` : ''}
+      <span class="tag">${esc(c.publish_date || '')}</span>
+      ${c.stale ? '<span class="tag" style="background:#fff3e0;color:#c98a2e">今日暂无更新</span>' : ''}
+    </div>
+    <h2 class="rfm-title">${esc(c.title || '')}</h2>
+    ${c.stale && c.stale_note ? `<div class="rfm-stale">${esc(c.stale_note)}</div>` : ''}
+    <div class="rfm-sum">${esc(rfPlain(c.summary || '')).replace(/\n/g, '<br/>')}</div>
+    ${rfExtraHtml(c)}
+    ${c.relation_line ? `<div class="rfm-rel">👉 ${esc(rfPlain(c.relation_line))}</div>` : ''}
+    <div class="rfm-actions">
+      ${c.source_url
+    ? `<a class="btn cta rf-btn" href="${esc(c.source_url)}" target="_blank" rel="noopener">📖 阅读原文 →</a>`
+    : (Array.isArray(ej.briefs) && ej.briefs.length
+      ? `<span class="rfm-tip">🔗 上面 10 条快讯各有自己的原文链接，点对应那条就能跳转</span>`
+      : '')}
+    </div>
+    <div class="modal-foot"><button class="btn grey rf-btn" onclick="closeModal()">✕ 关闭</button></div>`);
+};
+window.rfRepaint = () => { if (RF_DATA && S.tab === 'refresh') rfRender(RF_DATA); };
