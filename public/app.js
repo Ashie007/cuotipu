@@ -618,6 +618,7 @@ function onImagesPicked(input) {
         cv.width = img.width * sc; cv.height = img.height * sc;
         cv.getContext('2d').drawImage(img, 0, 0, cv.width, cv.height);
         S.pendingImages.push({ name: f.name, dataUrl: cv.toDataURL('image/jpeg', 0.82), bytes: f.size });
+        archiveFile(f).catch(() => {}); // 2026-12-04：拍照也归档到资料库
         if (++done === files.length) { renderThumbs(); toast('已读取 ' + files.length + ' 张照片，可逐张切题', 'ok'); }
       };
       img.src = r.result;
@@ -1158,6 +1159,7 @@ async function viewEssay() {
   if (isAdmin && !kids.find(k => k.id === S.essayKid)) S.essayKid = kids[0] ? kids[0].id : S.user.id;
   const targetId = isAdmin ? S.essayKid : S.user.id;
   S.essays = await api('/api/essays?userId=' + targetId).catch(() => []);
+  S.essayPlans = await api('/api/essay/plans?userId=' + targetId).catch(() => []);
   S.essayDraft = { images: [], examType: '中考' };
   const std = S.essayStd;
   $('#main').innerHTML = `
@@ -1165,6 +1167,15 @@ async function viewEssay() {
     <div class="page-sub">拍照誊写 → AI 评分（百分制 + 本地折算双轨）→ 修改润色（精修 / 升格）→ 同风格背诵范文 ｜ 评审报告自动入档，可看趋势</div>
     ${isAdmin ? `<div class="kid-switch no-print">${kids.map(u =>
       `<button class="${u.id === S.essayKid ? 'on' : ''}" onclick="S.essayKid='${u.id}';localStorage.setItem('tp_essay_kid','${u.id}');viewEssay()">${esc(nick(u.name))} · ${esc(u.grade)}</button>`).join('')}</div>` : ''}
+    <div class="card no-print" style="border:1.6px dashed var(--peach-d);background:#fffbfd">
+      <h3 style="margin-top:0">🪶 写作前引导 <span style="font-weight:400;font-size:12px;color:var(--ink-2)">（不知道怎么写？先让 AI 陪你把思路理清，再动笔）</span></h3>
+      <div style="font-size:12.5px;color:var(--ink-2);margin-bottom:10px">题目 / 要求 → AI 给<span style="color:var(--peach-d)">疑问 · 立意 · 素材 · 结构</span> → 在线写或线下写 → 写完送评审</div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+        <button class="btn" onclick="openEssayPlan()">🧭 开始理思路</button>
+        ${(S.essayPlans || []).length ? `<button class="btn ghost sm" onclick="openEssayPlan('${(S.essayPlans || [])[0].id}')">↩️ 继续上次：《${esc(((S.essayPlans || [])[0].title) || '未命名')}》</button>` : ''}
+        <span style="font-size:12px;color:var(--ink-2)">${(S.essayPlans || []).length ? '已有 ' + S.essayPlans.length + ' 份引导方案' : '还没有引导方案'}</span>
+      </div>
+    </div>
     <div class="card no-print"><h3>📸 上传作文</h3>
       <div class="row" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:8px">
         <input id="essay-title" placeholder="作文题目（未写标题将按评分标准扣 2 分）" style="flex:1;min-width:220px;padding:8px 10px;border:1px solid var(--line);border-radius:8px">
@@ -1289,6 +1300,7 @@ function essayImagesPicked(input) {
         cv.width = img.width * sc; cv.height = img.height * sc;
         cv.getContext('2d').drawImage(img, 0, 0, cv.width, cv.height);
         S.essayDraft.images.push({ name: f.name, dataUrl: cv.toDataURL('image/jpeg', 0.82) });
+        archiveFile(f).catch(() => {}); // 2026-12-04：作文手稿也归档
         if (++done === todo.length) { renderEssayThumbs(); essayOcrAll(); }
       };
       img.src = r.result;
@@ -1477,8 +1489,236 @@ function polishBlock(es, mode) {
 }
 function essayPolishTab(es) {
   return `<div style="font-size:12.5px;color:var(--ink-2);margin-bottom:8px">两版并列：精修版求稳、升格版冲高；改动处删除线 + 绿底对照，附改动理由与预估提分。硬约束：不虚构经历、不做成人化改写。</div>`
-    + polishBlock(es, 'fine') + polishBlock(es, 'up');
+    + polishBlock(es, 'fine') + polishBlock(es, 'up')
+    + revisionBlock(es);
 }
+
+// =====================================================
+// 多轮改稿（2026-12-04 新增）：作者提修改意见 → 生成第 N 稿 → 可反复 → 定稿下载背诵
+// =====================================================
+function revisionBlock(es) {
+  const revs = es.revisions || [];
+  const list = revs.map(r => `
+    <div class="report-line" style="align-items:flex-start;gap:10px">
+      <span style="flex:1;min-width:0">
+        <b style="color:var(--peach-d)">第 ${r.n} 稿</b>
+        ${r.isFinal ? '<span class="tag green">✅ 已定稿</span>' : ''}
+        ${r.estScore != null ? `<span class="tag gold">预估 ${r.estScore} 分</span>` : ''}
+        <span class="tag grey">${r.wordCount || ''} 字</span>
+        <span class="tag grey">${(r.at || '').slice(5, 16).replace('T', ' ')}</span>
+        <div style="font-size:12px;color:var(--ink-2);margin-top:3px">你的要求：${esc(r.instruction || '')}</div>
+        ${r.note ? `<div style="font-size:12px;color:var(--ink-2)">本轮改动：${esc(r.note)}</div>` : ''}
+      </span>
+      <span style="white-space:nowrap;display:flex;gap:6px" class="no-print">
+        <button class="btn ghost sm" onclick="viewRevision('${es.id}','${r.rid}')">👁 看全文</button>
+        <button class="btn ghost sm" onclick="downloadRevision('${es.id}','${r.rid}')">⬇️ 下载</button>
+        ${r.isFinal ? '' : `<button class="btn ghost sm" onclick="finalizeRev('${es.id}','${r.rid}')">✅ 定稿</button>`}
+      </span>
+    </div>`).join('');
+
+  return `
+  <div class="card" style="border:2px solid var(--peach-d);margin-top:16px">
+    <b style="font-size:14px">📝 第 3 步 · 提出你的修改要求</b>
+    <span style="font-size:12px;color:var(--ink-2)">（按你的意见改，改到满意为止）</span>
+    <div style="font-size:12.5px;color:var(--ink-2);margin:6px 0 8px">只改你说的地方，不动你的语言风格和真实素材。不满意就继续提，可反复迭代。</div>
+    <textarea id="rev-ins" placeholder="例如：结尾太仓促，加一段我站在门口时的心理描写；第三段的比喻换成跟雨有关的；开头铺垫太长，压到两句话…" style="width:100%;min-height:76px;border:1px solid var(--line);border-radius:8px;padding:9px;resize:vertical"></textarea>
+    <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:8px">
+      <label style="font-size:12.5px">基于
+        <select id="rev-base" style="padding:5px 8px;border:1px solid var(--line);border-radius:7px">
+          <option value="">当前正文（原稿）</option>
+          ${revs.map(r => `<option value="${r.n}">第 ${r.n} 稿</option>`).join('')}
+        </select>
+      </label>
+      <button class="btn" id="rev-go" onclick="genRevision('${es.id}')">✨ 生成第 ${revs.length + 1} 稿</button>
+      ${revs.length ? `<span style="font-size:12px;color:var(--ink-2)">已改 ${revs.length} 轮</span>` : ''}
+    </div>
+    ${revs.length ? `<div style="margin-top:12px;border-top:1px dashed var(--line);padding-top:8px">${list}</div>` : ''}
+  </div>`;
+}
+
+window.genRevision = async (id) => {
+  const ta = $('#rev-ins');
+  const ins = (ta && ta.value || '').trim();
+  if (!ins) return toast('请先写下你的修改要求', 'err');
+  const es = S.essays.find(e => e.id === id); if (!es) return;
+  const baseN = $('#rev-base') ? $('#rev-base').value : '';
+  let baseText = es.text || '';
+  if (baseN) {
+    const r = (es.revisions || []).find(x => String(x.n) === String(baseN));
+    if (r && r.text) baseText = r.text;
+  }
+  const btn = $('#rev-go'); if (btn) { btn.disabled = true; btn.textContent = '✍️ 正在按你的要求改…'; }
+  try {
+    const r = await api('/api/essay/revision', 'POST', { id, instruction: ins, baseText });
+    if (r.noKey) { toast('未配置WorkBuddy AI Key，请家长在教练室配置', 'err'); throw new Error('nokey'); }
+    if (!r.ok) throw new Error(r.error || '改稿失败');
+    es.revisions = es.revisions || [];
+    es.revisions.push(r.revision);
+    toast('第 ' + r.revision.n + ' 稿已生成', 'ok');
+    openEssay(id, 'polish');
+  } catch (e) {
+    if (btn) { btn.disabled = false; btn.textContent = '✨ 重新生成'; }
+    if (e.message !== 'nokey') toast('改稿失败：' + e.message, 'err');
+  }
+};
+
+window.viewRevision = (id, rid) => {
+  const es = S.essays.find(e => e.id === id); if (!es) return;
+  const r = (es.revisions || []).find(x => x.rid === rid); if (!r) return;
+  const chg = (r.changes || []).map(c => `<tr><td><del>${esc(c.old)}</del></td><td><ins>${esc(c.new)}</ins></td><td style="font-size:12.5px">${esc(c.reason)}</td></tr>`).join('');
+  openModal(`
+    <button class="modal-close" onclick="closeModal()">×</button>
+    <h2>第 ${r.n} 稿 ${r.isFinal ? '· ✅ 已定稿' : ''}</h2>
+    <div class="q-meta" style="margin-bottom:8px">
+      ${r.estScore != null ? `<span class="tag gold">预估 ${r.estScore} 分</span>` : ''}
+      <span class="tag grey">${r.wordCount || ''} 字</span>
+      <span class="tag blue">你的要求：${esc(r.instruction || '')}</span>
+    </div>
+    <div class="q-content" style="background:var(--peach-xl);border-radius:8px;padding:12px;line-height:1.95">${esc(r.text).replace(/\n/g, '<br>')}</div>
+    ${chg ? `<h4 style="color:var(--peach-d);margin:12px 0 6px">改动对照</h4><table class="tb"><tr><th>原文</th><th>改后</th><th>对应你的要求</th></tr>${chg}</table>` : ''}
+    ${(r.todo || []).length ? `<div class="insight" style="margin-top:10px">💡 <b>还想再改？可以动这里：</b><br>${r.todo.map((t, i) => (i + 1) + '. ' + esc(t)).join('<br>')}</div>` : ''}
+    <div class="modal-foot">
+      <button class="btn ghost" onclick="downloadRevision('${id}','${rid}')">⬇️ 下载这一稿</button>
+      ${r.isFinal ? '' : `<button class="btn" onclick="finalizeRev('${id}','${rid}')">✅ 定为最终稿</button>`}
+    </div>`);
+};
+
+window.finalizeRev = async (id, rid) => {
+  try {
+    await api('/api/essay/finalize', 'POST', { id, rid });
+    const es = S.essays.find(e => e.id === id);
+    if (es) { (es.revisions || []).forEach(r => { r.isFinal = (r.rid === rid); }); es.finalRid = rid; }
+    toast('已定为最终稿，可下载打印背诵', 'ok');
+    openEssay(id, 'polish');
+  } catch (e) { toast('定稿失败：' + e.message, 'err'); }
+};
+
+window.downloadRevision = (id, rid) => {
+  const es = S.essays.find(e => e.id === id); if (!es) return;
+  const r = (es.revisions || []).find(x => x.rid === rid); if (!r) return;
+  const head = (es.title || '无题作文') + '（第 ' + r.n + ' 稿' + (r.isFinal ? '·定稿' : '') + '）\n' + '='.repeat(28) + '\n\n';
+  const blob = new Blob(['\ufeff' + head + r.text], { type: 'text/plain;charset=utf-8' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = (es.title || '作文') + '_第' + r.n + '稿.txt';
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 3000);
+  toast('已下载，可打印后背诵', 'ok');
+};
+
+// =====================================================
+// 写作前引导（2026-12-04 新增）
+// =====================================================
+window.openEssayPlan = async (pid) => {
+  let plan = null;
+  if (pid) plan = (S.essayPlans || []).find(p => p.id === pid);
+  if (plan && plan.guide) return renderPlanStep2(plan);
+  openModal(`
+    <button class="modal-close" onclick="closeModal()">×</button>
+    <h2>🪶 写作前引导 · 第 1 步</h2>
+    <div style="font-size:12.5px;color:var(--ink-2);margin-bottom:10px">把老师给的题目和要求填进来（可只填题目）。AI 只帮你理思路，<b>不会替你写作文</b>。</div>
+    <div class="form-row"><label>作文题目</label>
+      <input id="plan-title" placeholder="如：那一刻，我长大了" value="${esc(plan ? plan.title : '')}" style="width:100%;padding:9px;border:1px solid var(--line);border-radius:8px"></div>
+    <div class="form-row" style="margin-top:8px"><label>作文要求（可粘贴老师原话，或拍照后誊写）</label>
+      <textarea id="plan-req" placeholder="如：以『那一刻，我长大了』为题，写一篇不少于600字的记叙文，要求有细节描写和心理活动…" style="width:100%;min-height:110px;border:1px solid var(--line);border-radius:8px;padding:9px">${esc(plan ? plan.requirement : '')}</textarea></div>
+    <div style="display:flex;gap:8px;align-items:center;margin-top:8px">
+      <label style="font-size:12.5px">评分标准
+        <select id="plan-std" style="padding:5px 8px;border:1px solid var(--line);border-radius:7px">
+          <option value="sz" ${S.essayStd === 'sz' ? 'selected' : ''}>中考·深圳卷（45+3）</option>
+          <option value="ty" ${S.essayStd === 'ty' ? 'selected' : ''}>中考·通用（50）</option>
+          <option value="gk" ${S.essayStd === 'gk' ? 'selected' : ''}>高考（60）</option>
+        </select>
+      </label>
+      <span style="flex:1"></span>
+      <button class="btn" id="plan-go" onclick="genEssayPlan()">🧭 给我思路</button>
+    </div>`);
+};
+
+window.genEssayPlan = async () => {
+  const title = ($('#plan-title') || {}).value || '';
+  const req = ($('#plan-req') || {}).value || '';
+  const std = ($('#plan-std') || {}).value || 'sz';
+  if (!title.trim() && !req.trim()) return toast('请至少填写题目或作文要求', 'err');
+  const btn = $('#plan-go'); if (btn) { btn.disabled = true; btn.textContent = '🤔 正在想…（约 20-40 秒）'; }
+  try {
+    const r = await api('/api/essay/plan', 'POST', { title: title.trim(), requirement: req.trim(), std });
+    if (r.noKey) { toast('未配置WorkBuddy AI Key，请家长在教练室配置', 'err'); throw new Error('nokey'); }
+    if (!r.ok) throw new Error(r.error || '生成失败');
+    S.essayPlans = S.essayPlans || [];
+    S.essayPlans.unshift(r.plan);
+    renderPlanStep2(r.plan);
+  } catch (e) {
+    if (btn) { btn.disabled = false; btn.textContent = '🧭 给我思路'; }
+    if (e.message !== 'nokey') toast('生成失败：' + e.message, 'err');
+  }
+};
+
+function renderPlanStep2(plan) {
+  const g = plan.guide || {};
+  const sec = (icon, title, body) => body ? `<div style="margin-bottom:12px"><div style="font-weight:700;color:var(--peach-d);font-size:13px;margin-bottom:5px">${icon} ${title}</div>${body}</div>` : '';
+  const qs = (g.questions || []).map((q, i) => `<div style="font-size:13px;line-height:1.9;padding-left:2px">${i + 1}. ${esc(q)}</div>`).join('');
+  const ang = (g.angles || []).map(a => `<div style="font-size:12.8px;line-height:1.8;padding:4px 0"><b>${esc(a.name || '')}</b>　${esc(a.desc || '')}${a.fit ? `<span style="color:var(--ink-2)">（${esc(a.fit)}）</span>` : ''}</div>`).join('');
+  const mat = (g.materials || []).map(m => `<div style="font-size:12.8px;line-height:1.8;padding:4px 0">· <b>${esc(m.scene || '')}</b>${m.from ? `　<span style="color:var(--ink-2)">来源：${esc(m.from)}</span>` : ''}${m.use ? `　<span style="color:var(--ink-2)">用在哪：${esc(m.use)}</span>` : ''}</div>`).join('');
+  const out = (g.outline || []).map(o => `<div style="font-size:12.8px;line-height:1.8;padding:3px 0">· <b>${esc(o.part || '')}</b>${o.idea ? `：${esc(o.idea)}` : ''}${o.words ? `　<span style="color:var(--ink-2)">约 ${esc(String(o.words))} 字</span>` : ''}</div>`).join('');
+  const traps = (g.traps || []).map((t, i) => `<div style="font-size:12.5px;line-height:1.8;color:#A33">⚠ ${esc(t)}</div>`).join('');
+  const opens = (g.openings || []).map(o => `<div style="font-size:12.8px;line-height:1.8;padding-left:2px">· ${esc(o)}</div>`).join('');
+
+  openModal(`
+    <button class="modal-close" onclick="closeModal()">×</button>
+    <h2>🪶 ${esc(plan.title || '写作引导')}</h2>
+    <div class="q-meta" style="margin-bottom:10px">
+      <span class="tag blue">第 2 步 · 思路已就绪</span>
+      <span class="tag grey">${esc((plan.requirement || '').slice(0, 40))}${(plan.requirement || '').length > 40 ? '…' : ''}</span>
+    </div>
+    <div style="max-height:46vh;overflow:auto;padding-right:6px">
+      ${sec('❓', '先想清楚这几问', qs)}
+      ${sec('🎯', '可以写的三个立意', ang)}
+      ${sec('🧺', '素材去哪找（不编造，从你的真实经历里挑）', mat)}
+      ${sec('🏗️', '结构这样搭', out)}
+      ${sec('💡', '可以化用的开头', opens)}
+      ${sec('⚠️', '最容易写偏的地方', traps)}
+    </div>
+    <div style="border-top:1px dashed var(--line);margin-top:12px;padding-top:10px">
+      <div style="font-weight:700;color:var(--peach-d);font-size:13px;margin-bottom:6px">✍️ 第 3 步 · 现在写（也可线下写，写完再来送评审）</div>
+      <textarea id="plan-draft" placeholder="在这里写正文（会自动保存草稿）…" style="width:100%;min-height:160px;border:1px solid var(--line);border-radius:8px;padding:9px;resize:vertical">${esc(plan.draftText || '')}</textarea>
+      <div style="display:flex;gap:8px;align-items:center;margin-top:8px;flex-wrap:wrap">
+        <span style="font-size:12px;color:var(--ink-2)">字数 <b id="plan-wc">${essayWordCount(plan.draftText || '')}</b>（不含标点）</span>
+        <span style="flex:1"></span>
+        <button class="btn ghost sm" onclick="planSaveDraft('${plan.id}')">💾 保存草稿</button>
+        <button class="btn" onclick="planToEssay('${plan.id}')">🌸 完成，送评审</button>
+      </div>
+    </div>`, plan.id);
+  const ta = $('#plan-draft');
+  if (ta) ta.oninput = () => { const w = $('#plan-wc'); if (w) w.textContent = essayWordCount(ta.value); };
+}
+
+window.planSaveDraft = async (pid) => {
+  const ta = $('#plan-draft'); if (!ta) return;
+  try {
+    await api('/api/essay/plans?id=' + encodeURIComponent(pid), 'PUT', { draftText: ta.value, status: 'writing' });
+    const p = (S.essayPlans || []).find(x => x.id === pid);
+    if (p) { p.draftText = ta.value; p.status = 'writing'; }
+    toast('草稿已保存', 'ok');
+  } catch (e) { toast('保存失败：' + e.message + '（可直接点「完成，送评审」）', 'err'); }
+};
+
+window.planToEssay = async (pid) => {
+  const ta = $('#plan-draft'); if (!ta) return;
+  const text = ta.value.trim();
+  if (text.length < 50) return toast('正文还不够 50 字，再写一点吧', 'err');
+  const plan = (S.essayPlans || []).find(x => x.id === pid) || {};
+  try {
+    const r = await api('/api/essays', 'POST', {
+      title: plan.title || '无题作文', text, std: plan.std || S.essayStd,
+      userId: S.user.role === 'admin' ? S.essayKid : undefined
+    });
+    await api('/api/essay/plans?id=' + encodeURIComponent(pid), 'PUT', { status: 'done', draftText: text }).catch(() => {});
+    closeModal();
+    toast('已送评审，正在打开…', 'ok');
+    await viewEssay();
+    openEssay(r.id);
+  } catch (e) { toast('提交失败：' + e.message, 'err'); }
+};
 function essayModelTab(es) {
   const m = es.modelEssay;
   if (!m) return `<div class="empty"><span class="ei">📝</span>还没有范文。AI 将按原作题材与风格写一篇「够得着、背得下」的一类文<br><br>
@@ -3654,36 +3894,90 @@ window.makeReport = () => {
 // =====================================================
 // 试卷资料库（2026-12-03 新增）：上传的 PDF 自动归档，含日期与删除键
 // =====================================================
-async function archivePdf(file) {
+// 2026-12-04：改为通用归档 —— 图片与 PDF 都收（原仅 PDF）
+async function archiveFile(file) {
   try {
+    if (file.size > 6 * 1048576) { console.warn('[archive] 文件过大，跳过归档:', file.name); return; }
     const dataUrl = await new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(r.result); r.onerror = rej; r.readAsDataURL(file); });
     const r = await api('/api/archive', 'POST', { name: file.name, dataUrl });
     if (r.ok) console.log('[archive] 已归档 ' + file.name);
   } catch (e) { console.warn('[archive] 归档失败:', e && e.message); }
 }
+function archivePdf(file) { return archiveFile(file); }
 async function viewArchive() {
   if (S.user.role !== 'admin') return;
   let items = [];
   try { const d = await api('/api/archive'); items = d.items || []; } catch (e) { items = []; }
+  const pdfN = items.filter(p => (p.kind || 'pdf') === 'pdf').length;
+  const imgN = items.length - pdfN;
   $('#main').innerHTML = `
     <div class="page-title">🗂️ 试卷资料库</div>
-    <div class="page-sub">每次上传的 PDF 试卷会自动归档到这里（含日期与删除键）；可定期清理旧资料、长期保留有价值的试卷。</div>
-    <div style="margin-top:14px">
-      ${items.length ? items.map(p => `
-        <div class="report-line" style="align-items:center">
-          <span style="display:flex;align-items:center;gap:10px;flex:1;min-width:0">
-            <span style="font-size:20px">📄</span>
-            <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600">${esc(p.name)}</span>
-            <span class="tag grey">📅 ${esc(p.date)}</span>
-            <span class="tag">${(p.size / 1048576).toFixed(2)} MB</span>
-          </span>
-          <span style="white-space:nowrap;display:flex;gap:8px">
-            <button class="btn ghost sm" onclick="downloadArchive('${p.id}')">⬇️ 下载/查看</button>
-            <button class="btn grey sm" onclick="delArchive('${p.id}')">🗑️ 删除</button>
-          </span>
-        </div>`).join('') : '<div class="empty"><span class="ei">🗂️</span>还没有归档的试卷 PDF<br><span style="font-size:12px;color:var(--ink-2)">在「录入错题 → 导入 PDF」或「作文评审 → 上传 PDF」上传后会自动出现在这里</span></div>'}
-    </div>`;
+    <div class="page-sub">上传的试卷与题目照片会自动归档到这里（含日期与删除键）；点「打开查看」直接预览，无需先下载。</div>
+    <div style="display:flex;gap:10px;align-items:center;margin:10px 0;flex-wrap:wrap">
+      <span class="tag blue">📄 PDF ${pdfN}</span>
+      <span class="tag gold">🖼 图片 ${imgN}</span>
+      <span class="tag grey">共 ${items.length} 份</span>
+      <span style="flex:1"></span>
+      <input id="arc-kw" placeholder="🔍 按文件名筛选" oninput="renderArchiveList()" style="padding:7px 10px;border:1px solid var(--line);border-radius:8px;font-size:13px">
+    </div>
+    <div id="arc-list"></div>`;
+  S._arcItems = items;
+  renderArchiveList();
 }
+function renderArchiveList() {
+  const el = $('#arc-list'); if (!el) return;
+  const kw = (($('#arc-kw') || {}).value || '').trim();
+  let items = S._arcItems || [];
+  if (kw) items = items.filter(p => (p.name || '').includes(kw));
+  if (!items.length) {
+    el.innerHTML = `<div class="empty"><span class="ei">🗂️</span>${kw ? '没有匹配的文件' : '还没有归档的资料'}<br><span style="font-size:12px;color:var(--ink-2)">在「录入错题」拍照/导入 PDF，或在「作文评审」上传图片/PDF 后，会自动出现在这里</span></div>`;
+    return;
+  }
+  el.innerHTML = items.map(p => {
+    const isImg = (p.kind || 'pdf') === 'image';
+    return `<div class="report-line" style="align-items:center">
+      <span style="display:flex;align-items:center;gap:10px;flex:1;min-width:0;cursor:pointer" onclick="openArchive('${p.id}')" title="点击直接查看">
+        <span style="font-size:20px">${isImg ? '🖼' : '📄'}</span>
+        <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600">${esc(p.name)}</span>
+        <span class="tag ${isImg ? 'gold' : 'blue'}">${isImg ? '图片' : 'PDF'}</span>
+        <span class="tag grey">📅 ${esc(p.date)}</span>
+        <span class="tag">${(p.size / 1048576).toFixed(2)} MB</span>
+      </span>
+      <span style="white-space:nowrap;display:flex;gap:8px">
+        <button class="btn ghost sm" onclick="openArchive('${p.id}')">👁 打开查看</button>
+        <button class="btn ghost sm" onclick="downloadArchive('${p.id}')">⬇️ 下载</button>
+        <button class="btn grey sm" onclick="delArchive('${p.id}')">🗑️ 删除</button>
+      </span>
+    </div>`;
+  }).join('');
+}
+// 直接预览：图片内联显示，PDF 用浏览器内置阅读器（iframe 走文件流，支持 ?token=）
+window.openArchive = async id => {
+  let d = null;
+  try { d = await api('/api/archive?id=' + encodeURIComponent(id)); } catch (e) { return toast('打开失败：' + e.message, 'err'); }
+  if (!d || !d.dataUrl) return toast('未找到该文件', 'err');
+  const isImg = (d.kind || 'pdf') === 'image';
+  if (isImg) {
+    S._arcViewImg = d.dataUrl;
+    openModal(`
+      <button class="modal-close" onclick="closeModal()">×</button>
+      <h2>🖼 ${esc(d.name)}</h2>
+      <div style="text-align:center;background:#f7f5f8;border-radius:10px;padding:10px">
+        <img src="${d.dataUrl}" class="zoomable" title="点击放大 / 旋转" style="max-width:100%;max-height:68vh;border-radius:8px;cursor:zoom-in" onclick="openLightbox([S._arcViewImg],0,{})">
+      </div>
+      <div class="modal-foot"><button class="btn ghost" onclick="downloadArchive('${id}')">⬇️ 下载原图</button></div>`);
+  } else {
+    const src = '/api/archive/file?id=' + encodeURIComponent(id) + '&token=' + encodeURIComponent(S.token);
+    openModal(`
+      <button class="modal-close" onclick="closeModal()">×</button>
+      <h2>📄 ${esc(d.name)}</h2>
+      <iframe src="${src}" style="width:100%;height:70vh;border:1px solid var(--line);border-radius:8px;background:#fff"></iframe>
+      <div class="modal-foot">
+        <button class="btn ghost" onclick="downloadArchive('${id}')">⬇️ 下载</button>
+        <button class="btn grey" onclick="closeModal()">关闭</button>
+      </div>`);
+  }
+};
 window.downloadArchive = async id => {
   try {
     const d = await api('/api/archive?id=' + encodeURIComponent(id));

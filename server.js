@@ -106,6 +106,7 @@ function load() {
   if (!Array.isArray(db.feynmanLog)) db.feynmanLog = []; // 2026.09.29 v2.2 费曼评判记录
   if (!Array.isArray(db.trash)) db.trash = []; // 2026.09.29 v3 回收站（删除的错题保留 30 天可恢复）
   if (!Array.isArray(db.pdfs)) db.pdfs = []; // 2026-12-03 试卷资料库：上传的 PDF 自动归档
+  if (!Array.isArray(db.essayPlans)) db.essayPlans = []; // 2026-12-04 作文写作引导（写作前的思路/素材/结构）
   if (!db.labFavs || typeof db.labFavs !== 'object' || Array.isArray(db.labFavs)) db.labFavs = {};  // 2026.10.05 v2.3 模拟实验：每账号独立收藏 {userId:[slug]}
   if (!db.labRecent || typeof db.labRecent !== 'object' || Array.isArray(db.labRecent)) db.labRecent = {};  // 2026.10.05 v2.3 模拟实验：每账号独立最近打开 {userId:[slug]}
   if (!db.labGuide || typeof db.labGuide !== 'object' || Array.isArray(db.labGuide)) db.labGuide = {};  // 2026.10.05 v2.3 模拟实验：使用指南关闭状态 {userId:'open'|'closed'}
@@ -1222,6 +1223,131 @@ const routes = {
     db.essays.splice(i, 1); save();
     send(res, 200, { ok: true });
   },
+  // 2026-12-04 新增：写作前引导 —— 只给题目与要求，先启发思路、素材与结构，不代写
+  'POST /api/essay/plan': async (req, res, b, q, user) => {
+    const title = String(b.title || '').slice(0, 100);
+    const requirement = String(b.requirement || '').slice(0, 3000);
+    if (!title && !requirement) return send(res, 400, { error: '请先填写作文题目或作文要求' });
+    const grade = (db.users.find(u => u.id === user.id) || {}).grade || '初中';
+    const std = ESSAY_STDS[b.std] || ESSAY_STDS.sz;
+    const prompt = '你是一位很会启发学生的' + grade + '语文老师。学生现在要写一篇作文，但还没动笔，正卡在"不知道写什么、怎么写"。'
+      + '请帮他打开思路，但**绝对不要代写作文**，也不要给完整范文。\n'
+      + '作文题目：' + (title || '（题目见要求）') + '\n'
+      + '作文要求：' + (requirement || '（学生未提供，请按题目常规要求推断）') + '\n'
+      + '评分标准：' + std.name + '（' + std.full + '分制），基准 ' + std.base + ' 字。\n'
+      + '只输出 JSON（不要 markdown 围栏）：\n'
+      + '{"questions":["启发式提问1","提问2","提问3","提问4","提问5"],\n'
+      + ' "angles":[{"name":"立意方向（6字内）","desc":"这个方向具体写什么","fit":"为什么适合这道题/这个学生"}],\n'
+      + ' "materials":[{"scene":"可用素材的方向（不要编造具体事件）","from":"从哪类真实经历里找","use":"适合放在哪一段"}],\n'
+      + ' "outline":[{"part":"开头/中间/结尾等","idea":"这一段写什么","words":建议字数}],\n'
+      + ' "traps":["最容易写偏或写空的地方1","2","3"],\n'
+      + ' "openings":["可以直接化用的开头句式1","2"]}\n'
+      + '要求：questions 给 5 条，必须具体到这道题（不要"你觉得呢"这类空问）；'
+      + 'angles 给 3 个不同立意；materials 给 4 条真实可用的素材方向；outline 给 4-6 段结构并标注字数；traps 给 3 条。\n'
+      + '硬约束：**禁止虚构学生没有的经历与人物**；素材只能给"去哪找"的方向，不能替他编故事；语气要像老师跟学生说话。';
+    try {
+      const raw = await callVlmEssay(prompt, [], 2400);
+      const j = parseAiJson(raw);
+      if (!j || !Array.isArray(j.questions)) throw new Error('AI 返回格式异常，请重试');
+      ['angles', 'materials', 'outline', 'traps', 'openings'].forEach(k => { if (!Array.isArray(j[k])) j[k] = []; });
+      const plan = {
+        id: uid(), userId: user.id, title, requirement, std: b.std || 'sz',
+        guide: j, draftText: '', status: 'planning',
+        createdAt: new Date().toISOString(), updatedAt: new Date().toISOString()
+      };
+      db.essayPlans.push(plan);
+      if (db.essayPlans.length > 200) db.essayPlans = db.essayPlans.slice(-200);
+      save(true);
+      send(res, 200, { ok: true, plan });
+    } catch (e) {
+      if (e.code === 'NO_KEY') return send(res, 200, { ok: false, noKey: true });
+      send(res, 200, { ok: false, error: String(e.message || e).slice(0, 300) });
+    }
+  },
+  'GET /api/essay/plans': async (req, res, b, q, user) => {
+    let target = user;
+    if (q.get('userId') && user.role === 'admin') target = db.users.find(u => u.id === q.get('userId')) || user;
+    const list = db.essayPlans.filter(p => p.userId === target.id).sort((a, b2) => (b2.updatedAt > a.updatedAt ? 1 : -1));
+    send(res, 200, list);
+  },
+  'PUT /api/essay/plans': async (req, res, b, q, user) => {
+    const p = db.essayPlans.find(x => x.id === q.get('id') && (x.userId === user.id || user.role === 'admin'));
+    if (!p) return send(res, 404, { error: '方案不存在' });
+    if (b.draftText !== undefined) p.draftText = String(b.draftText).slice(0, 20000);
+    if (b.status !== undefined) p.status = String(b.status).slice(0, 20);
+    if (b.title !== undefined) p.title = String(b.title).slice(0, 100);
+    p.updatedAt = new Date().toISOString();
+    save();
+    send(res, 200, { ok: true });
+  },
+  'DELETE /api/essay/plans': async (req, res, b, q, user) => {
+    const i = db.essayPlans.findIndex(x => x.id === q.get('id') && (x.userId === user.id || user.role === 'admin'));
+    if (i < 0) return send(res, 404, { error: '方案不存在' });
+    db.essayPlans.splice(i, 1); save();
+    send(res, 200, { ok: true });
+  },
+  // 2026-12-04 新增：按作者本人的修改意见生成新一稿（可反复迭代，直至定稿）
+  'POST /api/essay/revision': async (req, res, b, q, user) => {
+    const es = db.essays.find(x => x.id === String(b.id || '') && (x.userId === user.id || user.role === 'admin'));
+    if (!es) return send(res, 404, { error: '作文不存在' });
+    const instruction = String(b.instruction || '').slice(0, 1000);
+    if (!instruction) return send(res, 400, { error: '请先写下你的修改要求' });
+    const baseText = String(b.baseText || es.text || '').slice(0, 20000);
+    if (baseText.trim().length < 50) return send(res, 400, { error: '底稿字数太少，无法修改' });
+    const author = db.users.find(u => u.id === es.userId) || user;
+    const std = ESSAY_STDS[es.std] || ESSAY_STDS.sz;
+    const round = Array.isArray(es.revisions) ? es.revisions.length + 1 : 1;
+    const prompt = '你是一位语文老师，正在按**学生本人**提出的修改意见改作文。这是第 ' + round + ' 轮修改。\n'
+      + '作文标题：' + (es.title || '（无题）') + '\n'
+      + '当前底稿：\n' + baseText + '\n'
+      + '学生本人的修改要求：' + instruction + '\n'
+      + (es.review && Array.isArray(es.review.problems) && es.review.problems.length
+        ? '此前评阅指出的问题（可参考，但以学生要求为主）：' + es.review.problems.map(p => p.type + '（' + p.loc + '）').join('、') + '\n' : '')
+      + '修改原则：① 严格执行学生的修改要求；② 学生没要求改的地方，尽量保持原样（尤其不要动他的语言风格与真实素材）；'
+      + '③ 禁止虚构学生没有的经历、人物、细节；④ 保持第一人称；⑤ 改完字数仍要符合 ' + std.name + '（基准 ' + std.base + ' 字）要求。\n'
+      + '只输出 JSON（不要 markdown 围栏）：\n'
+      + '{"text":"修改后的作文全文（保留段落，段落间空一行）",\n'
+      + ' "changes":[{"old":"原文片段(20字内)","new":"改后片段","reason":"对应学生哪条要求"}],\n'
+      + ' "estScore":按' + std.name + '百分制预估得分(0-100整数),\n'
+      + ' "note":"这一轮主要做了什么（一句话）",\n'
+      + ' "todo":["如果还想再改，下一步可以动哪里（给学生 2-3 条建议）"]}\n'
+      + '注意：changes 列 3-10 处主要改动；old 必须是底稿中真实存在的连续片段，new 必须是新稿中真实存在的连续片段。';
+    try {
+      const raw = await callVlmEssay(prompt, [], 3600);
+      const j = parseAiJson(raw);
+      if (!j || !j.text) throw new Error('AI 返回格式异常，请重试');
+      if (!Array.isArray(j.changes)) j.changes = [];
+      const out = {
+        rid: uid(), n: round,
+        instruction,
+        text: String(j.text).slice(0, 20000),
+        changes: j.changes.slice(0, 12).map(c => ({ old: String(c.old || '').slice(0, 60), new: String(c.new || '').slice(0, 80), reason: String(c.reason || '').slice(0, 120) })),
+        estScore: typeof j.estScore === 'number' ? Math.max(0, Math.min(100, Math.round(j.estScore))) : null,
+        note: String(j.note || '').slice(0, 200),
+        todo: Array.isArray(j.todo) ? j.todo.slice(0, 3).map(x => String(x).slice(0, 120)) : [],
+        wordCount: String(j.text).replace(/[\s\p{P}\p{S}]/gu, '').length,
+        at: new Date().toISOString(),
+        isFinal: false
+      };
+      if (!Array.isArray(es.revisions)) es.revisions = [];
+      es.revisions.push(out);
+      if (es.revisions.length > 12) es.revisions = es.revisions.slice(-12);
+      save(true);
+      send(res, 200, { ok: true, revision: out, total: es.revisions.length });
+    } catch (e) {
+      if (e.code === 'NO_KEY') return send(res, 200, { ok: false, noKey: true });
+      send(res, 200, { ok: false, error: String(e.message || e).slice(0, 300) });
+    }
+  },
+  // 定稿：把某一轮标为最终稿
+  'POST /api/essay/finalize': async (req, res, b, q, user) => {
+    const es = db.essays.find(x => x.id === String(b.id || '') && (x.userId === user.id || user.role === 'admin'));
+    if (!es) return send(res, 404, { error: '作文不存在' });
+    const rid = String(b.rid || '');
+    (es.revisions || []).forEach(r => { r.isFinal = (r.rid === rid); });
+    es.finalRid = rid; save(true);
+    send(res, 200, { ok: true });
+  },
   // ① AI 评分：百分制 + 本地折算双轨；分项表/审题/亮点/问题/改进清单/错别字病句表/扣分细则
   'POST /api/essay/grade': async (req, res, b, q, user) => {
     const es = db.essays.find(x => x.id === String(b.id || '') && (x.userId === user.id || user.role === 'admin'));
@@ -2010,9 +2136,9 @@ const routes = {
     if (user.role !== 'admin') return send(res, 403, { error: '仅家长账号可管理' });
     if (q.get('id')) {
       const p = (db.pdfs || []).find(x => x.id === q.get('id'));
-      return send(res, 200, p ? { id: p.id, name: p.name, dataUrl: p.dataUrl } : { error: '未找到' });
+      return send(res, 200, p ? { id: p.id, name: p.name, dataUrl: p.dataUrl, kind: p.kind || 'pdf' } : { error: '未找到' });
     }
-    send(res, 200, { items: (db.pdfs || []).map(p => ({ id: p.id, name: p.name, date: p.date, size: p.size })) });
+    send(res, 200, { items: (db.pdfs || []).map(p => ({ id: p.id, name: p.name, date: p.date, size: p.size, kind: p.kind || 'pdf' })) });
   },
   'POST /api/archive': async (req, res, b, q, user) => {
     if (user.role !== 'admin') return send(res, 403, { error: '仅家长账号可管理' });
@@ -2021,7 +2147,8 @@ const routes = {
     if (!name || !dataUrl) return send(res, 400, { error: '参数缺失' });
     if (dataUrl.length > 8000000) return send(res, 400, { error: 'PDF 过大（上限约 6MB）' });
     if (!Array.isArray(db.pdfs)) db.pdfs = [];
-    db.pdfs.unshift({ id: uid(), name, dataUrl, size: Math.round(dataUrl.length * 0.75), date: today() });
+    const kind = /^data:image\//.test(dataUrl) ? 'image' : 'pdf';
+    db.pdfs.unshift({ id: uid(), name, dataUrl, kind, size: Math.round(dataUrl.length * 0.75), date: today() });
     if (db.pdfs.length > 60) db.pdfs = db.pdfs.slice(0, 60); // 最多 60 份，最早的自动淘汰
     save(true);
     send(res, 200, { ok: true, count: db.pdfs.length });
@@ -2032,6 +2159,24 @@ const routes = {
     db.pdfs = (db.pdfs || []).filter(p => p.id !== id);
     save(true);
     send(res, 200, { ok: true });
+  },
+  // 2026-12-04 新增：文件流直出，供浏览器内联预览（PDF 用内置阅读器、图片用 img）
+  // 注意：iframe/img 无法带 X-Token 头，故支持 ?token= 查询参数，仅用于本只读接口
+  'GET /api/archive/file': async (req, res, b, q, user) => {
+    if (user.role !== 'admin') return send(res, 403, { error: '仅家长账号可查看' });
+    const p = (db.pdfs || []).find(x => x.id === q.get('id'));
+    if (!p) return send(res, 404, { error: '未找到' });
+    const m = /^data:([^;,]+)(;base64)?,(.*)$/s.exec(p.dataUrl || '');
+    if (!m) return send(res, 400, { error: '文件数据异常' });
+    const mime = m[1] || 'application/octet-stream';
+    const buf = m[2] ? Buffer.from(m[3], 'base64') : Buffer.from(decodeURIComponent(m[3]), 'utf8');
+    res.writeHead(200, {
+      'Content-Type': mime,
+      'Content-Length': buf.length,
+      'Content-Disposition': 'inline; filename="' + encodeURIComponent(p.name || 'file') + '"',
+      'Cache-Control': 'private, max-age=600'
+    });
+    res.end(buf);
   }
 };
 
@@ -2057,7 +2202,13 @@ const server = http.createServer(async (req, res) => {
       const handler = routes[key];
       if (!handler) return send(res, 404, { error: '接口不存在: ' + key });
       if (pathname !== '/api/login') {
-        const user = auth(req);
+        let user = auth(req);
+        // 2026-12-04：文件流预览供 iframe/img 内联使用，无法带 X-Token，允许 ?token= 传入
+        if (!user && pathname === '/api/archive/file') {
+          const qt = u.searchParams.get('token');
+          const uid_ = qt && sessions.get(qt);
+          if (uid_) user = db.users.find(x => x.id === uid_) || null;
+        }
         if (!user) return send(res, 401, { error: '请先登录' });
         const body = req.method === 'GET' || req.method === 'DELETE' ? {} : await readBody(req);
         return Promise.resolve(handler(req, res, body, u.searchParams, user)).catch(e => send(res, 500, { error: String(e.message || e) }));
