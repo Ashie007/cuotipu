@@ -755,7 +755,7 @@ function openCrop(i) {
     <h2>✂️ 切题 —— ${esc(p.name)}</h2>
     <div style="font-size:12.5px;color:var(--ink-2);margin-bottom:10px">
       点「自动切题」按题目数量均分整页；或直接在图片上 <b>按住拖动</b> 手动框选题目区域。每个框 = 一道错题。<br>
-      🔍 <b>滚轮 / 触控板双指</b>缩放（手机双指捏合），切到「✋ 平移」可按住拖动画布；切出的图始终按原图分辨率截取，放大框选一样清晰。
+      🔍 <b>鼠标滚轮直接缩放</b>（以光标为中心；手机双指捏合）；放大后<b>按住右键拖动</b>即可移动画布（或切「✋ 平移」用左键拖、Shift+滚轮上下滚）；切出的图始终按原图分辨率截取，放大框选一样清晰。
     </div>
     <div class="no-print" style="margin-bottom:10px;display:flex;gap:8px;flex-wrap:wrap;align-items:center">
       <button class="btn sm" onclick="autoSplit(2)">自动切 2 题</button>
@@ -811,16 +811,16 @@ function openCrop(i) {
   };
   const initView = () => { window.cropFit(); };
   if (img.complete && img.naturalWidth) initView(); else img.onload = initView;
-  // 滚轮：Ctrl/Cmd+滚轮 = 缩放；普通滚轮 = 上下滚动容器（2026-12-03 新增：放大后可上下拉动）
+  // 滚轮直接缩放（2026-12-04）：以光标位置为锚点，滚上放大、滚下缩小；Shift+滚轮改为上下滚动
   view.addEventListener('wheel', e => {
-    if (e.ctrlKey || e.metaKey) {
-      e.preventDefault();
-      const r = view.getBoundingClientRect();
-      const f = Math.exp(-e.deltaY * (e.deltaMode === 1 ? 0.05 : 0.0015));
-      zoomAt(e.clientX - r.left, e.clientY - r.top, V.z * f);
-    }
-    // 否则不拦截默认滚动，由 overflow:auto 的容器自然滚动
+    if (e.shiftKey) return;                 // Shift+滚轮：交给滚动容器上下移动
+    e.preventDefault();                      // 阻止页面整体缩放/滚动
+    const r = view.getBoundingClientRect();
+    const f = Math.exp(-e.deltaY * (e.deltaMode === 1 ? 0.05 : 0.0015));
+    zoomAt(e.clientX - r.left, e.clientY - r.top, V.z * f);
   }, Object.assign({ passive: false }, sig));
+  // 右键菜单屏蔽：右键在画布上用于拖动平移
+  view.addEventListener('contextmenu', e => e.preventDefault(), sig);
   // ---------- 框选 / 平移 / 双指捏合 ----------
   const ptrs = new Map(); // 进行中的触点
   let panStart = null, pinch = null, start = null, drawing = null;
@@ -834,7 +834,7 @@ function openCrop(i) {
       pinch = { d: Math.hypot(a.x - b.x, a.y - b.y), z: V.z };
       return;
     }
-    if (V.mode === 'pan' || e.button === 1) { panStart = { x: e.clientX, y: e.clientY, sl: view.scrollLeft, st: view.scrollTop }; e.preventDefault(); return; }
+    if (V.mode === 'pan' || e.button === 1 || e.button === 2) { panStart = { x: e.clientX, y: e.clientY, sl: view.scrollLeft, st: view.scrollTop }; view.classList.add('panning'); e.preventDefault(); return; }
     if (e.target.closest('.crop-box')) return;
     start = stagePct(e);
     drawing = document.createElement('div'); drawing.className = 'crop-box';
@@ -861,7 +861,7 @@ function openCrop(i) {
   const endPtr = e => {
     ptrs.delete(e.pointerId);
     if (ptrs.size < 2) pinch = null;
-    if (panStart && !ptrs.size) panStart = null;
+    if (panStart && !ptrs.size) { panStart = null; view.classList.remove('panning'); }
     if (!start || !drawing) return;
     if (ptrs.size) return; // 还有触点按住，不结算
     const w = parseFloat(drawing.style.width), h = parseFloat(drawing.style.height);
