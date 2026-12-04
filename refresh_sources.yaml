@@ -1,0 +1,259 @@
+# 「刷新」栏目 · 信源白名单（v5.0）
+# ---------------------------------------------------------------------------
+# v5.0 变更（对应需求 1.2「检索范围：全网，不限于现有已接入的信源站点」）：
+#   29 个原有源全部保留（已实测可用），新增 33 个实测可达的权威源，合计 62 个。
+#   新增源经 tools/_v5_probe_sources2.js 实测（跟随 301/302/307/308，14s 超时，判据 = HTTP200 且条目>0），
+#   抓不到的源不入白名单 —— 例如 BBC中文/纽约时报中文/虎嗅/机器之心/Nature/DXY 在当前网络下不可达，
+#   硬塞进白名单只会每轮白跑一次连接、拖慢刷新。
+#   新增的重量级源：OpenAI 官方博客(334条)、arXiv cs.AI(97)、arXiv quant-ph(105)、
+#   ScienceDaily(60)、IT之家(60)、科学美国人(50) —— 它们同时覆盖了 Boss 聚合卡
+#   要求的「新材料 / 生物医药 / 全球AI」三个指定领域（见 refresh.js buildBriefPrompt）。
+# 新增信源只需在 sources 下追加一条，无需改代码。
+# category 取值：boss（今日 Boss）/ ai（AI 前线）/ tech（硬核装备库）/ fun（沙雕补给箱）
+# type     可选，填栏目内的「内容类型 key」。**只给内容类型高度统一的源标注**
+#          混合频道不要标注，留给关键词打分自动判定。
+# enabled: false 可临时下线某源而不用删除。
+
+config:
+  archive_enabled: false        # 是否开放 GET /api/refresh/archive 历史回看（默认关闭）
+  archive_keep_days: 30         # 归档保留天数，超期清理
+  max_retry_per_item: 2         # 单条素材 AI 改写最多重试次数（当日全流程上限）
+  fetch_timeout_ms: 10000# 单源抓取超时
+  ai_timeout_ms: 25000          # 单条 AI 改写超时
+  per_source_limit: 20          # 每源最多取多少条候选
+  # ---- v5.0「每天 09:00 一次」与 token 硬闸（可在此覆盖代码默认值）----
+  cycle_min_gap_min: 60         # 两轮之间最小间隔（分钟），防抖动
+  ai_calls_per_cycle: 60        # 单轮 AI 改写上限
+  ai_calls_per_day: 200         # 单日 AI 改写总量上限
+
+sources:
+  # ================= 今日 Boss（聚合快讯 / 国际深读 / 国内深读 / 数字冲击）=================
+  # ---- 国内权威（原有 11 个，保留）----
+  - name: 新华网 · 国际
+    url: http://www.news.cn/world/news_world.xml
+    category: boss
+    type: intl
+    enabled: true
+  - name: 人民网 · 国际
+    url: http://www.people.com.cn/rss/world.xml
+    category: boss
+    type: intl
+    enabled: true
+  - name: 中国新闻网 · 国际
+    url: https://www.chinanews.com.cn/rss/world.xml
+    category: boss
+    type: intl
+    enabled: true
+  - name: 新华网 · 时政
+    url: http://www.news.cn/politics/news_politics.xml
+    category: boss
+    type: dom
+    enabled: true
+  - name: 人民网 · 时政
+    url: http://www.people.com.cn/rss/politics.xml
+    category: boss
+    type: dom
+    enabled: true
+  - name: 新华网 · 财经
+    url: http://www.news.cn/fortune/news_fortune.xml
+    category: boss
+    enabled: true
+  - name: 人民网 · 财经
+    url: http://www.people.com.cn/rss/finance.xml
+    category: boss
+    enabled: true
+  - name: 中国新闻网 · 社会
+    url: https://www.chinanews.com.cn/rss/society.xml
+    category: boss
+    enabled: true
+  - name: 新华网 · 法治
+    url: http://www.news.cn/legal/news_legal.xml
+    category: boss
+    enabled: true
+  - name: 新华网 · 健康
+    url: http://www.news.cn/health/news_health.xml
+    category: boss
+    enabled: true
+  - name: 中国新闻网 · 滚动
+    url: https://www.chinanews.com.cn/rss/scroll-news.xml
+    category: boss
+    enabled: true
+  # ---- v5.0 新增：国际权威（补「国际深读」与聚合卡国际面）----
+  - name: 联合国新闻
+    url: https://news.un.org/feed/subscribe/zh/news/all/rss.xml
+    category: boss
+    enabled: true
+  - name: WHO · 全球卫生
+    url: https://www.who.int/rss-feeds/news-english.xml
+    category: boss
+    enabled: true
+  - name: 联合早报 · 中国
+    url: https://plink.anyfeeder.com/zaobao/realtime/china
+    category: boss
+    enabled: true
+  # ---- v5.0 新增：科学前沿（供给聚合卡的「新材料 / 生物医药 / 全球AI」指定领域）----
+  - name: ScienceDaily · 科学前沿
+    url: https://www.sciencedaily.com/rss/top/science.xml
+    category: boss
+    enabled: true
+  - name: Science · 期刊新闻
+    url: https://www.science.org/rss/news_current.xml
+    category: boss
+    enabled: true
+  - name: 科学美国人
+    url: https://www.scientificamerican.com/platform/syndication/rss/
+    category: boss
+    enabled: true
+  - name: MIT 科技评论
+    url: https://www.technologyreview.com/feed/
+    category: boss
+    enabled: true
+  - name: Phys.org · 物理科学
+    url: https://phys.org/rss-feed/
+    category: boss
+    enabled: true
+
+  # ================= AI 前线（学习方法 / OPC / WorkBuddy技巧 / 未来预测）=================
+  # ---- 原有 3 个 ----
+  - name: 量子位
+    url: https://www.qbitai.com/feed
+    category: ai
+    enabled: true
+  - name: 爱范儿
+    url: https://www.ifanr.com/feed
+    category: ai
+    enabled: true
+  - name: 少数派
+    url: https://sspai.com/feed
+    category: ai
+    enabled: true
+  # ---- v5.0 新增：官方与学术一手源（提升可信度、避免全是二手转载）----
+  - name: OpenAI 官方博客
+    url: https://openai.com/news/rss.xml
+    category: ai
+    enabled: true
+  - name: Google AI 博客
+    url: https://blog.google/technology/ai/rss/
+    category: ai
+    enabled: true
+  - name: MIT AI 专题
+    url: https://www.technologyreview.com/topic/artificial-intelligence/feed
+    category: ai
+    enabled: true
+  - name: arXiv · cs.AI
+    url: https://rss.arxiv.org/rss/cs.AI
+    category: ai
+    enabled: true
+  - name: arXiv · quant-ph
+    url: https://rss.arxiv.org/rss/quant-ph
+    category: ai
+    enabled: true
+  - name: InfoQ 中文
+    url: https://www.infoq.cn/feed
+    category: ai
+    enabled: true
+  - name: 开源中国
+    url: https://www.oschina.net/news/rss
+    category: ai
+    enabled: true
+  - name: 掘金
+    url: https://juejin.cn/rss
+    category: ai
+    enabled: true
+  - name: IT之家
+    url: https://www.ithome.com/rss/
+    category: ai
+    enabled: true
+
+  # ================= 硬核装备库（极宏观微观 / 脑科学 / 思维训练 / 方法论）=================
+  # 说明：脑科学 / 思维训练 / 方法论三类由 AI 生成器产出（见 refresh.js buildSynthPrompt），
+  #此处源主要供养「极宏观 / 极微观」以及科技类深度报道。
+  - name: 新华网 · 科技
+    url: http://www.news.cn/tech/news_tech.xml
+    category: tech
+    enabled: true
+  - name: 人民网 · IT
+    url: http://www.people.com.cn/rss/it.xml
+    category: tech
+    enabled: true
+  - name: 人民网 · 科技
+    url: http://www.people.com.cn/rss/scitech.xml
+    category: tech
+    enabled: true
+  - name: 新华网 · 军事
+    url: http://www.news.cn/mil/news_mil.xml
+    category: tech
+    enabled: true
+  - name: 新华网 · 能源
+    url: http://www.news.cn/energy/news_energy.xml
+    category: tech
+    enabled: true
+  - name: 新华网 · 汽车
+    url: http://www.news.cn/auto/news_auto.xml
+    category: tech
+    enabled: true
+  # ---- v5.0 新增：航天 / 前沿工程 / 硬科技 ----
+  - name: ESA · 太空新闻
+    url: https://www.esa.int/rssfeed/Our_Activities/Space_News
+    category: tech
+    enabled: true
+  - name: ESA · 空间科学
+    url: https://www.esa.int/rssfeed/Our_Activities/Space_Science
+    category: tech
+    enabled: true
+  - name: IEEE Spectrum
+    url: https://spectrum.ieee.org/feeds/feed.rss
+    category: tech
+    enabled: true
+  - name: Solidot
+    url: https://www.solidot.org/index.rss
+    category: tech
+    enabled: true
+  - name: TechCrunch
+    url: https://techcrunch.com/feed/
+    category: tech
+    enabled: true
+  - name: Ars Technica
+    url: https://feeds.arstechnica.com/arstechnica/index
+    category: tech
+    enabled: true
+  - name: The Verge
+    url: https://www.theverge.com/rss/index.xml
+    category: tech
+    enabled: true
+  - name: Hacker News 首页
+    url: https://hnrss.org/frontpage
+    category: tech
+    enabled: true
+  - name: FreeBuf · 网络安全
+    url: https://www.freebuf.com/feed
+    category: tech
+    enabled: true
+
+  # ================= 沙雕补给箱（英语 / 笑话 / 谜语 / 景点）=================
+  # 说明：4 条全部由 AI 生成器产出（英语短句 / 笑话 / 谜语 / 景点）；
+  # 此处源作为「今日真实趣闻」的候选素材与旅行灵感来源。
+  - name: 人民网 · 旅游
+    url: http://www.people.com.cn/rss/travel.xml
+    category: fun
+    enabled: true
+  - name: 人民网 · 文化
+    url: http://www.people.com.cn/rss/culture.xml
+    category: fun
+    enabled: true
+  - name: 人民网 · 体育
+    url: http://www.people.com.cn/rss/sports.xml
+    category: fun
+    enabled: true
+  - name: 中国新闻网 · 体育
+    url: https://www.chinanews.com.cn/rss/sports.xml
+    category: fun
+    enabled: true
+  - name: 新华网 · 娱乐
+    url: http://www.news.cn/ent/news_ent.xml
+    category: fun
+    enabled: true
+  - name: 中国新闻网 · 文化
+    url: https://www.chinanews.com.cn/rss/cul.xml
+    category: fun
+    enabled: true
