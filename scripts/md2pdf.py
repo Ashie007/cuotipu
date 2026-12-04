@@ -1,10 +1,14 @@
 # -*- coding: utf-8 -*-
 """把 Git操作手册.md 转成排版精美的 A4 PDF（Edge headless 打印）"""
-import io, os, re, subprocess, html as H
+import io, os, re, sys, subprocess, html as H
 
-MD = r"F:/repos/cuotipu/docs/Git操作手册.md"
-OUT_HTML = r"F:/repos/cuotipu/docs/_manual_print.html"
-OUT_PDF = r"F:/repos/cuotipu/docs/Git操作手册.pdf"
+# 用法：python scripts/md2pdf.py <输入.md> <输出.pdf> [封面副标题]
+MD = sys.argv[1] if len(sys.argv) > 1 else r"F:/repos/cuotipu/docs/Git操作手册.md"
+OUT_PDF = sys.argv[2] if len(sys.argv) > 2 else r"F:/repos/cuotipu/docs/Git操作手册.pdf"
+SUBTITLE = sys.argv[3] if len(sys.argv) > 3 else "图解版 · 操作存档"
+OUT_HTML = OUT_PDF.rsplit(".", 1)[0] + "_print.html"
+# Windows 下 Edge 只接受绝对路径，统一转换
+MD, OUT_PDF, OUT_HTML = os.path.abspath(MD), os.path.abspath(OUT_PDF), os.path.abspath(OUT_HTML)
 EDGE = r"C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe"
 
 src = io.open(MD, encoding="utf-8").read()
@@ -154,7 +158,7 @@ while i < len(lines):
                 out.append('<div class="cover">')
                 out.append('<div class="cv-brand">APG · 桃花岛</div>')
                 out.append('<h1 class="cv-title">%s</h1>' % inline(txt))
-                out.append('<div class="cv-sub">图解版 · 操作存档</div>')
+                out.append('<div class="cv-sub">%s</div>' % SUBTITLE)
                 first_h1 = False
                 in_cover = True
             else:
@@ -324,15 +328,23 @@ html = """<!DOCTYPE html>
 io.open(OUT_HTML, "w", encoding="utf-8").write(html)
 
 # ---------- 打印 PDF ----------
-if os.path.exists(OUT_PDF):
-    os.remove(OUT_PDF)
+# Windows 下 Edge 的 --print-to-pdf 对中文路径不稳定：统一先输出到 ASCII 临时文件，再改名
+_out_dir = os.path.dirname(OUT_PDF) or "."
+TMP_PDF = os.path.join(_out_dir, "_print_tmp.pdf")
+if os.path.exists(TMP_PDF):
+    os.remove(TMP_PDF)
 
 args = [EDGE, "--headless=new", "--disable-gpu", "--no-sandbox",
         "--no-pdf-header-footer",
-        "--print-to-pdf=" + OUT_PDF,
+        "--print-to-pdf=" + TMP_PDF,
         "file:///" + OUT_HTML.replace("\\", "/")]
 r = subprocess.run(args, capture_output=True, timeout=120)
 print("edge returncode:", r.returncode)
 if r.stderr:
     print("stderr:", r.stderr.decode("utf-8", "ignore")[:400])
+
+if os.path.exists(TMP_PDF):
+    if os.path.exists(OUT_PDF):
+        os.remove(OUT_PDF)
+    os.replace(TMP_PDF, OUT_PDF)
 print("PDF exists:", os.path.exists(OUT_PDF), os.path.getsize(OUT_PDF) if os.path.exists(OUT_PDF) else 0)

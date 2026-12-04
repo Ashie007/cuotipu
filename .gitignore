@@ -12,6 +12,12 @@ data.json.*
 manual/
 backup_*/
 
+# PDF 转换中间产物（由 scripts/md2pdf.py 生成）
+*_print.html
+_print_tmp.*
+_tmp_*/
+*.zip
+
 # 依赖与缓存
 node_modules/
 __pycache__/
